@@ -279,7 +279,7 @@ async def test_every_batch_analyzed_with_incremental_memory(monkeypatch):
                     "evidence": [{"source_id": "audio", "segment_id": "a", "quote": "Moon"}],
                 }
             else:
-                assert data["memory"][0]["value"] == "月宫"
+                assert data["memory_summary"]["visible_count"] >= 1
                 candidate = {
                     "kind": "relationship",
                     "key": "Eve/Dan",
@@ -289,7 +289,7 @@ async def test_every_batch_analyzed_with_incremental_memory(monkeypatch):
             return {"action": "analyze", "memory_candidates": [candidate]}
         if data["stage"] == "review":
             return {"passed": True, "issues": []}
-        assert data["memory"][0]["value"] == "月宫"
+        assert data["memory_summary"]["visible_count"] >= 1
         return translations(data)
 
     wire = Wire(monkeypatch, respond)
@@ -332,7 +332,7 @@ async def test_memory_domain_bounds_checked_before_success(monkeypatch, key, val
 
 
 @pytest.mark.asyncio
-async def test_future_can_be_read_but_cannot_prove_new_memory(monkeypatch):
+async def test_future_cannot_be_read_or_prove_new_memory(monkeypatch):
     corpus = {
         "members": [
             {"audio_id": "audio", "sequence": 0, "run_id": "current", "segments": []},
@@ -350,7 +350,7 @@ async def test_future_can_be_read_but_cannot_prove_new_memory(monkeypatch):
         nonlocal calls
         calls += 1
         if calls == 1:
-            assert not data["corpus_index"][1]["evidence_allowed"]
+            assert all(entry["source_id"] != "future" for entry in data["corpus_index"])
             return {"action": "read", "source_id": "future", "segment_ids": ["a"]}
         assert data["tool_result"][0]["text"] == "sister"
         return {"action": "analyze", "memory_candidates": [claim(source="future")]}
@@ -358,7 +358,7 @@ async def test_future_can_be_read_but_cannot_prove_new_memory(monkeypatch):
     Wire(monkeypatch, respond)
     with pytest.raises(agent.AgentTranslationError) as exc:
         await run(group_corpus=corpus)
-    assert exc.value.code == "AGENT_TRANSLATION_MEMORY_INVALID"
+    assert exc.value.code == "AGENT_TRANSLATION_TOOL_INVALID"
 
 
 @pytest.mark.asyncio
@@ -429,3 +429,384 @@ async def test_completed_predecessor_can_prove_relationship(monkeypatch):
     }
     result = await run(group_corpus=corpus)
     assert result.memory_candidates == [prior]
+
+
+@pytest.mark.asyncio
+async def test_tools_available_in_every_stage_and_draft_is_queryable(monkeypatch):
+    calls = {}
+    reviews = 0
+    proposal = claim()
+    proposal["certainty"] = "inferred"
+    proposal["supersedes"] = []
+
+    def respond(data):
+        nonlocal reviews
+        stage = data["stage"]
+        calls[stage] = calls.get(stage, 0) + 1
+        if calls[stage] == 1:
+            if stage == "analysis":
+                return {"action": "propose_memory", "proposals": [proposal]}
+            return {
+                "action": "query_memory",
+                "query": "Alice",
+                "kinds": ["relationship"],
+                "limit": 1,
+            }
+        if stage == "analysis":
+            assert data["tool_result"]["results"][0]["status"] == "added"
+            return {"action": "analyze"}
+        assert data["tool_result"]["items"][0]["certainty"] == "inferred"
+        assert "memory" not in data
+        if stage == "review":
+            reviews += 1
+            return {
+                "passed": reviews > 1,
+                "issues": [] if reviews > 1 else [{"id": "a", "reason": "fix"}],
+            }
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        knowledge_items=[],
+        group_audio_ids=["audio"],
+        visibility_sequence=1,
+        agent_options=AgentOptions(max_tool_steps=8),
+    )
+    assert result.review_summary["tool_steps"] == 4
+    assert len(result.knowledge_items) == 1
+    assert result.knowledge_items[0]["certainty"] == "inferred"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_proposals_are_idempotent_and_conflicts_preserved(monkeypatch):
+    count = 0
+    ids = []
+
+    def respond(data):
+        nonlocal count
+        if data["stage"] == "analysis":
+            count += 1
+            if count <= 3:
+                if count > 1:
+                    ids.append(data["tool_result"]["results"][0])
+                return {
+                    "action": "propose_memory",
+                    "proposals": [
+                        {
+                            **claim(value="sister" if count <= 2 else "brother"),
+                            "certainty": "inferred",
+                        }
+                    ],
+                }
+            ids.append(data["tool_result"]["results"][0])
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        knowledge_items=[],
+        group_audio_ids=["audio"],
+        visibility_sequence=1,
+        agent_options=AgentOptions(max_tool_steps=3, max_memory_items=2),
+    )
+    assert len(result.knowledge_items) == 2
+    assert ids[0]["id"] == ids[1]["id"]
+    assert [item["status"] for item in ids] == ["added", "existing", "conflict"]
+    assert ids[2]["conflicts_with"] == [ids[0]["id"]]
+
+
+@pytest.mark.asyncio
+async def test_invalid_proposal_batch_leaves_inputs_unchanged(monkeypatch):
+    import copy
+
+    from app.domain.knowledge import propose_items
+
+    seed = propose_items([], [claim()], {"audio": {"a": "sister"}}, ["audio"], 1)
+    before = copy.deepcopy(seed)
+    proposals = [
+        {**claim(value="valid addition"), "certainty": "inferred"},
+        {**claim(value="bad", quote="invented"), "certainty": "inferred"},
+    ]
+    Wire(monkeypatch, lambda data: {"action": "propose_memory", "proposals": proposals})
+    with pytest.raises(agent.AgentTranslationError) as error:
+        await run(knowledge_items=seed, group_audio_ids=["audio"], visibility_sequence=1)
+    assert error.value.code == "AGENT_TRANSLATION_MEMORY_INVALID"
+    assert seed == before
+
+
+@pytest.mark.asyncio
+async def test_future_knowledge_is_preserved_but_never_exposed(monkeypatch):
+    from app.domain.knowledge import propose_items
+
+    hidden = propose_items(
+        [],
+        [claim(source="future", value="SECRET")],
+        {"future": {"a": "sister"}},
+        ["audio", "future"],
+        2,
+    )
+    queried = False
+
+    def respond(data):
+        nonlocal queried
+        assert "SECRET" not in json.dumps(data)
+        if data["stage"] == "analysis" and not queried:
+            queried = True
+            return {
+                "action": "query_memory",
+                "query": "Alice",
+                "kinds": ["relationship"],
+                "limit": 1,
+            }
+        if data["stage"] == "analysis":
+            assert data["tool_result"]["items"] == []
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        knowledge_items=hidden, group_audio_ids=["audio", "future"], visibility_sequence=1
+    )
+    assert result.knowledge_items == hidden
+
+
+@pytest.mark.asyncio
+async def test_trusted_historical_knowledge_query_and_revision(monkeypatch):
+    from app.domain.knowledge import propose_items
+
+    old = propose_items([], [claim(source="old")], {"old": {"a": "sister"}}, ["old", "audio"], 1)
+    count = 0
+
+    def respond(data):
+        nonlocal count
+        if data["stage"] == "analysis":
+            count += 1
+            if count == 1:
+                return {
+                    "action": "query_memory",
+                    "query": "Alice",
+                    "kinds": ["relationship"],
+                    "limit": 2,
+                }
+            if count == 2:
+                assert data["tool_result"]["items"][0]["id"] == old[0]["id"]
+                revised = claim(value="updated")
+                revised["supersedes"] = [old[0]["id"]]
+                revised["certainty"] = "inferred"
+                return {"action": "propose_memory", "proposals": [revised]}
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(knowledge_items=old, group_audio_ids=["old", "audio"], visibility_sequence=2)
+    assert result.knowledge_items[1]["supersedes"] == [old[0]["id"]]
+    assert old == result.knowledge_items[:1]
+
+
+@pytest.mark.asyncio
+async def test_query_character_budget_and_request_budget_are_distinct(monkeypatch):
+    Wire(
+        monkeypatch,
+        lambda data: {
+            "action": "query_memory",
+            "query": "Alice",
+            "kinds": ["relationship"],
+            "limit": 1,
+        },
+    )
+    with pytest.raises(agent.AgentTranslationError) as error:
+        await run(agent_options=AgentOptions(max_tool_steps=8, max_requests=3))
+    assert error.value.code == "AGENT_TRANSLATION_BUDGET_EXHAUSTED"
+    with pytest.raises(agent.AgentTranslationError) as error:
+        await run(agent_options=AgentOptions(max_retrieval_characters=0))
+    assert error.value.code == "AGENT_TRANSLATION_TOOL_BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_large_baseline_and_full_legacy_projection_can_keep_learning(monkeypatch):
+    from app.domain.knowledge import propose_items
+
+    proposals = [{**claim(value=str(index)), "key": f"historical-{index}"} for index in range(150)]
+    baseline = propose_items([], proposals, {"audio": {"a": "sister"}}, ["audio"], 1)
+    legacy = [
+        {key: item[key] for key in ("kind", "key", "value", "evidence")} for item in baseline[:100]
+    ]
+
+    def respond(data):
+        assert "historical-149" not in json.dumps(data)
+        if data["stage"] == "analysis":
+            return {"action": "analyze", "memory_candidates": [claim(value="new")]}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        knowledge_items=baseline,
+        memory=new_memory(legacy),
+        group_audio_ids=["audio"],
+        visibility_sequence=1,
+    )
+    assert len(result.knowledge_items) == 151
+    assert len(result.memory_candidates) == 100
+    assert result.memory_candidates[-1]["value"] == "new"
+    assert result.review_summary["memory_items_added"] == 1
+
+
+@pytest.mark.asyncio
+async def test_real_http_cancel_closes_socket_and_joins_client():
+    reached, closed = asyncio.Event(), asyncio.Event()
+    handlers = set()
+
+    async def handle(reader, writer):
+        task = asyncio.current_task()
+        handlers.add(task)
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            reached.set()
+            while await reader.read(65536):
+                pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            closed.set()
+            handlers.discard(task)
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    event = asyncio.Event()
+    connection = InlineConnection(
+        provider_type="llm_translation",
+        base_url=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1",
+        default_timeout=5,
+    )
+    task = asyncio.create_task(run(connection=connection, cancel_event=event))
+    try:
+        await asyncio.wait_for(reached.wait(), 2)
+        event.set()
+        with pytest.raises(agent.AgentTranslationCancelled):
+            await task
+        await asyncio.wait_for(closed.wait(), 2)
+    finally:
+        event.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        server.close()
+        await server.wait_closed()
+        for handler in list(handlers):
+            handler.cancel()
+        await asyncio.gather(*handlers, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_revision_metadata_excludes_resolved_conflicts(monkeypatch):
+    from app.domain.knowledge import propose_items
+
+    baseline = propose_items([], [claim()], {"audio": {"a": "sister"}}, ["audio"], 1)
+    step = 0
+
+    def respond(data):
+        nonlocal step
+        if data["stage"] == "analysis":
+            step += 1
+            if step == 1:
+                revised = {
+                    **claim(value="corrected"),
+                    "certainty": "inferred",
+                    "supersedes": [baseline[0]["id"]],
+                }
+                return {"action": "propose_memory", "proposals": [revised]}
+            if step == 2:
+                assert data["tool_result"]["results"][0]["status"] == "added"
+                assert data["tool_result"]["results"][0]["conflicts_with"] == []
+                return {
+                    "action": "query_memory",
+                    "query": "Alice",
+                    "kinds": ["relationship"],
+                    "limit": 2,
+                }
+            items = data["tool_result"]["items"]
+            assert all(item["conflicts_with"] == [] for item in items)
+            assert items[0]["superseded_by"] == [items[1]["id"]]
+            assert items[1]["supersedes"] == [items[0]["id"]]
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    await run(knowledge_items=baseline, group_audio_ids=["audio"], visibility_sequence=1)
+
+
+@pytest.mark.asyncio
+async def test_automatic_relevance_also_strips_future_reference_ids(monkeypatch):
+    from app.domain.agent_translation import packet_digest
+    from app.domain.knowledge import propose_items
+
+    hidden = propose_items(
+        [],
+        [{**claim(source="future"), "kind": "term", "key": "Alice", "value": "FUTURE"}],
+        {"future": {"a": "sister"}},
+        ["audio", "future"],
+        2,
+    )[0]
+    body = {
+        **claim(),
+        "kind": "term",
+        "key": "Alice",
+        "certainty": "inferred",
+        "supersedes": [hidden["id"]],
+    }
+    # This inconsistent packet is rejected by runtime graph validation. The engine
+    # still prevents its hidden references from escaping through automatic context.
+    visible = {**body, "id": "kbi_" + packet_digest(body), "visibility_sequence": 1}
+
+    def respond(data):
+        assert hidden["id"] not in json.dumps(data)
+        assert "FUTURE" not in json.dumps(data)
+        assert data["relevant_memory"][0]["supersedes"] == []
+        assert data["relevant_memory"][0]["superseded_by"] == []
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        knowledge_items=[visible, hidden],
+        group_audio_ids=["audio", "future"],
+        visibility_sequence=1,
+    )
+    assert result.knowledge_items == [visible, hidden]
+
+
+@pytest.mark.asyncio
+async def test_legacy_analysis_extraction_is_bounded_stage_work_not_tool(monkeypatch):
+    def respond(data):
+        assert data["remaining_tool_steps"] == 0
+        if data["stage"] == "analysis":
+            return {"action": "analyze", "memory_candidates": [claim()]}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        agent_options=AgentOptions(max_tool_steps=0),
+        knowledge_items=[],
+        group_audio_ids=["audio"],
+        visibility_sequence=1,
+    )
+    assert result.review_summary["tool_steps"] == 0
+    assert result.review_summary["memory_proposals"] == 1
+    assert result.review_summary["legacy_analysis_proposals"] == 1
+    assert result.knowledge_items[0]["certainty"] == "inferred"
+    with pytest.raises(agent.AgentTranslationError) as error:
+        await run(agent_options=AgentOptions(max_tool_steps=0, max_memory_items=0))
+    assert error.value.code == "AGENT_TRANSLATION_MEMORY_BUDGET_EXHAUSTED"

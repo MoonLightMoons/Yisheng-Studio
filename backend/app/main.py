@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from .api.audio_groups import router as audio_groups_router
 from .api.batches import router as batches_router
 from .api.capabilities import router as capabilities_router
+from .api.knowledge import router as knowledge_router
 from .api.routes import router
 from .api.settings import router as settings_router
 from .api.workflow import router as workflow_router
@@ -62,6 +63,7 @@ def create_app(data_dir=None):
             await jobs.shutdown()
 
     app = FastAPI(title="VoiceTransl API", version="0.1.0", lifespan=lifespan)
+    app.include_router(knowledge_router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

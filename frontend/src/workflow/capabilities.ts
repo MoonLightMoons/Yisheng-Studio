@@ -40,9 +40,10 @@ export interface CapabilityField {
   label: string
   description: string
 }
-export const supportedCapabilityVersions = ['1.18', '1.19', '1.20'] as const
+export const supportedCapabilityVersions = ['1.18', '1.19', '1.20', '1.21'] as const
 export function supportsWorkflowFeatures(version?: string | null): boolean { return supportedCapabilityVersions.includes(version as typeof supportedCapabilityVersions[number]) }
 export interface CapabilityNode {
+  memoryInput?: { groupKey: string; branchKey: string; versionKey: string } | null
   resultInput?: { kind: 'group_text'; groupKey: string; selectionKey: string } | null
   agentReport?: boolean
   dynamicInputs?: { configKey: string; portPrefix: string; typeId: string; minItems: number; maxItems: number; defaultItems: { id: string; value: string }[]; field: CapabilityField } | null
@@ -283,9 +284,16 @@ function node(value: unknown): CapabilityNode {
     if (value.kind !== 'group_text' || !safeIdentifier(value.group_key) || !safeIdentifier(value.selection_key) || value.group_key === value.selection_key || !parsedFields.some(field => field.key === value.group_key && field.type === 'string' && field.inputPort === null) || !parsedFields.some(field => field.key === value.selection_key && field.type === 'json' && field.inputPort === null)) fail('workflow.capPresentation')
     resultInput = { kind: 'group_text', groupKey: String(value.group_key), selectionKey: String(value.selection_key) }
   }
+  let memoryInput: CapabilityNode['memoryInput'] = null
+  if (presentation.memory_input != null) {
+    const value = object(presentation.memory_input, 'workflow.capPresentation')
+    const keys = ['group_key', 'branch_key', 'version_key']
+    if (Object.keys(value).some(key => !keys.includes(key)) || new Set(keys.map(key => value[key])).size !== 3 || keys.some(key => !safeIdentifier(value[key]) || !parsedFields.some(field => field.key === value[key] && field.type === 'string' && field.inputPort === null))) fail('workflow.capPresentation')
+    memoryInput = { groupKey: String(value.group_key), branchKey: String(value.branch_key), versionKey: String(value.version_key) }
+  }
   if (presentation.agent_report != null && typeof presentation.agent_report !== 'boolean') fail('workflow.capPresentation')
   return {
-    resultInput, agentReport: presentation.agent_report === true,
+    memoryInput, resultInput, agentReport: presentation.agent_report === true,
     dynamicInputs,
     inlineConnectionInput,
     evaluationKind: item.evaluation_kind as 'configuration' | 'processing',

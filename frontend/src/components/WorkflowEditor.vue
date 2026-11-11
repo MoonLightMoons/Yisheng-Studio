@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NodeKnowledgeInput from './NodeKnowledgeInput.vue'
 import NodeGroupTextInput from './NodeGroupTextInput.vue'
 import { supportsWorkflowFeatures } from '../workflow/capabilities'
 import { t, locale, message, hasMessage } from '../i18n'
@@ -173,7 +174,7 @@ const runByNode = computed(() => new Map((store.run?.nodes || []).map((node) => 
 
 function kind(node: WorkflowNode) { return registry.value?.kind(node.type) }
 function fieldsHeight(node: WorkflowNode) { return registry.value ? workflowFieldsHeight(node.type, registry.value, node.id, store.draft.edges, node.config) : 0 }
-function hasConfigFields(node: WorkflowNode) { return !!kind(node)?.inlineConnectionInput || registry.value?.fieldsForNode(node.type, node.config).some((field) => ![kind(node)?.resultInput?.groupKey, kind(node)?.resultInput?.selectionKey].includes(field.key) && field.key !== kind(node)?.resourceInput?.configKey && field.key !== kind(node)?.resourceInput?.collectionKey && field.key !== kind(node)?.resourceInput?.groupKey) }
+function hasConfigFields(node: WorkflowNode) { return !!kind(node)?.inlineConnectionInput || registry.value?.fieldsForNode(node.type, node.config).some((field) => !Object.values(kind(node)?.memoryInput || {}).includes(field.key) && ![kind(node)?.resultInput?.groupKey, kind(node)?.resultInput?.selectionKey].includes(field.key) && field.key !== kind(node)?.resourceInput?.configKey && field.key !== kind(node)?.resourceInput?.collectionKey && field.key !== kind(node)?.resourceInput?.groupKey) }
 function inputPortLabel(node: WorkflowNode, port: string) {
   const field = registry.value?.fieldsForNode(node.type, node.config).find((field) => field.inputPort === port)
   const typeId = registry.value?.port(port, node)?.typeId
@@ -479,7 +480,7 @@ function contentMinimum(node: WorkflowNode): NodeContentMinimum {
   return contentMinimums.value[node.id] || {
     bodyY: fieldsY(node), width: registry.value ? workflowNodeSize({ type: node.type, config: node.config }, registry.value).width : WORKFLOW_NODE_WIDTH,
     height: registry.value ? workflowNodeHeight(node.type, registry.value, node.id, store.draft.edges, node.config) : WORKFLOW_NODE_HEIGHT,
-    fields: fieldsHeight(node), resource: kind(node)?.resultInput ? 380 : kind(node)?.resourceInput ? groupKey(node) ? 140 : WORKFLOW_RESOURCE_HEIGHT : 0,
+    fields: fieldsHeight(node), resource: kind(node)?.memoryInput ? 200 : kind(node)?.resultInput ? 380 : kind(node)?.resourceInput ? groupKey(node) ? 140 : WORKFLOW_RESOURCE_HEIGHT : 0,
     preview: kind(node)?.preview ? WORKFLOW_PREVIEW_HEIGHT : 0,
   }
 }
@@ -503,7 +504,7 @@ function measureContent() {
     // Start from catalog minima every time, never from a previous user size or measurement.
     const minimum = measureNodeContent(group, {
       bodyY: fieldsY(node), width: workflowNodeSize({ type: node.type, config: node.config }, registry.value).width, height: workflowNodeHeight(node.type, registry.value, node.id, store.draft.edges, node.config),
-      fields: fieldsHeight(node), resource: kind(node)?.resultInput ? 380 : kind(node)?.resourceInput ? groupKey(node) ? 140 : WORKFLOW_RESOURCE_HEIGHT : 0,
+      fields: fieldsHeight(node), resource: kind(node)?.memoryInput ? 200 : kind(node)?.resultInput ? 380 : kind(node)?.resourceInput ? groupKey(node) ? 140 : WORKFLOW_RESOURCE_HEIGHT : 0,
       preview: kind(node)?.preview ? WORKFLOW_PREVIEW_HEIGHT : 0,
     })
     const anchors = measureFieldAnchors(group)
@@ -790,7 +791,7 @@ function updateGroupText(node: WorkflowNode, groupId: string, selections: unknow
   editNode(node, { ...node.config, [descriptor.groupKey]: groupId, [descriptor.selectionKey]: selections })
   store.closeHistoryGroup()
 }
-function groupKey(node: WorkflowNode) { const resource = kind(node)?.resourceInput; return resource?.resourceType === 'audio_group' ? resource.configKey : resource?.groupKey }
+function groupKey(node: WorkflowNode) { if (kind(node)?.memoryInput) return kind(node)!.memoryInput!.groupKey; const resource = kind(node)?.resourceInput; return resource?.resourceType === 'audio_group' ? resource.configKey : resource?.groupKey }
 function bindGroup(node: WorkflowNode, id: string) {
   if (controlsLocked.value) return
   const resource = kind(node)?.resourceInput, key = groupKey(node)
@@ -1017,9 +1018,10 @@ onUnmounted(() => {
                 <text class="node-name" :clip-path="`url(#${clipId}-${node.id}-title)`" x="22" y="19"><title>{{ nodeLabel(node) }}</title>{{ nodeLabel(node) }}</text>
                 <text v-if="isReused(node)" data-reuse-badge class="node-subtitle" :x="nodeWidth(node) - 26" text-anchor="end" y="19">{{ t('workflow.rerunReused') }}</text>
                 <circle class="node-status-dot" :class="`is-${nodeStatus(node)}`" :cx="nodeWidth(node) - 12" cy="15" r="3"><title>{{ nodeStatusLabel(nodeStatus(node)) }}</title></circle>
-                <foreignObject v-if="registry && (hasConfigFields(node) || kind(node)?.resourceInput || kind(node)?.resultInput || kind(node)?.preview)" v-show="fieldsHeight(node) || kind(node)?.resourceInput || kind(node)?.resultInput || kind(node)?.preview" @focusin="store.selectNode(node.id)" x="8" :y="fieldsY(node)" :width="nodeWidth(node) - 16" :height="nodeHeight(node) - fieldsY(node) - WORKFLOW_NODE_BODY_BOTTOM">
+                <foreignObject v-if="registry && (hasConfigFields(node) || kind(node)?.resourceInput || kind(node)?.memoryInput || kind(node)?.resultInput || kind(node)?.preview)" v-show="fieldsHeight(node) || kind(node)?.resourceInput || kind(node)?.memoryInput || kind(node)?.resultInput || kind(node)?.preview" @focusin="store.selectNode(node.id)" x="8" :y="fieldsY(node)" :width="nodeWidth(node) - 16" :height="nodeHeight(node) - fieldsY(node) - WORKFLOW_NODE_BODY_BOTTOM">
                   <div class="node-body" :style="bodyStyle(node)">
                     <div v-if="hasConfigFields(node)" v-show="fieldsHeight(node)" class="node-body-fields" @focusout="store.closeHistoryGroup"><NodeConfigFields :node="node" :registry="registry" :edges="store.draft.edges" :port-description="port => inputPortDescription(node, port)" :locked="editingBlocked" @update="editNode(node, $event)" @socket-start="(port, event) => startConnection(node, 'input', port, event)" @socket-end="finishConnection" @socket-cancel="cancelConnection" /></div>
+                    <div v-if="kind(node)?.memoryInput" class="node-body-resource"><NodeKnowledgeInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.memoryInput!.groupKey]" :branch-id="node.config[kind(node)!.memoryInput!.branchKey]" :version-id="node.config[kind(node)!.memoryInput!.versionKey]" :locked="controlsLocked" @update="(groupId, branchId, versionId) => editNode(node, { ...node.config, [kind(node)!.memoryInput!.groupKey]: groupId, [kind(node)!.memoryInput!.branchKey]: branchId, [kind(node)!.memoryInput!.versionKey]: versionId })" /></div>
                     <div v-if="kind(node)?.resultInput" class="node-body-resource"><NodeGroupTextInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.resultInput!.groupKey]" :selections="node.config[kind(node)!.resultInput!.selectionKey]" :locked="controlsLocked" @update="(groupId, selections) => updateGroupText(node, groupId, selections)" /></div>
                     <div v-if="kind(node)?.resourceInput" class="node-body-resource">
                       <NodeGroupInput v-if="groupKey(node)" :value="node.config[groupKey(node)!]" :groups="media.summaries.value" :details="media.groups.value" :error="media.groupErrors.value[String(node.config[groupKey(node)!] || '')]" :legacy="legacyResource(node)" :source="!!kind(node)?.isSource" :locked="controlsLocked" :run-reason="batch.reason(node.id)" @bind="bindGroup(node, $event)" @manage="openMedia" @run="runWorkflow(node.id)" />
@@ -1075,7 +1077,7 @@ onUnmounted(() => {
       <div class="settings-actions"><button v-if="!rerun.plan.value && !rerun.planning.value" class="secondary-button" type="button" :disabled="rerun.submitting.value" @click="rerun.open(rerun.target.value!.fromNodeId)">{{ t('workflow.rerunRetry') }}</button><button class="primary-button" type="button" data-rerun-submit :disabled="!rerun.plan.value?.valid || rerun.planning.value || rerun.submitting.value" @click="rerun.submit">{{ rerun.submitting.value ? t('workflow.starting') : t('workflow.rerunStart') }}</button></div>
     </CanvasDialog>
     <WorkflowPanels :panel="activePanel === 'batch' ? null : activePanel" @close="activePanel = null" />
-    <div v-if="mediaMounted" class="project-media-sidebar-layer"><ProjectMediaSidebar :open="mediaOpen" :suspended="mediaSuspended" :media="media" :manifest="batch.manifest" :audios="audios || []" :locked="batch.locked.value" @close="closeMedia" /></div>
+    <div v-if="mediaMounted" class="project-media-sidebar-layer"><ProjectMediaSidebar :project-id="projectId" :open="mediaOpen" :suspended="mediaSuspended" :media="media" :manifest="batch.manifest" :audios="audios || []" :locked="batch.locked.value" @close="closeMedia" /></div>
     <BatchPanel :open="activePanel === 'batch'" :batches="batch.batches" @open-run="openBatchRun" :locked="batch.locked.value" @close="activePanel = null" />
   </section>
 </template>

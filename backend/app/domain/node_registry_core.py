@@ -321,6 +321,7 @@ def _catalog_presentation(definition):
     if definition.presentation is None:
         return None
     presentation = dict(definition.presentation)
+    _memory_binding(definition)
     binding = _resource_binding(definition)
     if binding is not None:
         presentation["resource_input"] = binding
@@ -330,6 +331,23 @@ def _catalog_presentation(definition):
     if inline is not None:
         presentation["inline_connection_input"] = inline
     return presentation
+
+
+def _memory_binding(definition):
+    binding = (definition.presentation or {}).get("memory_input")
+    if binding is None:
+        return None
+    if not isinstance(binding, dict) or set(binding) != {"group_key", "branch_key", "version_key"}:
+        raise ValueError("invalid knowledge resource declaration")
+    fields = {item.key: item for item in definition.fields}
+    if any(not isinstance(value, str) for value in binding.values()):
+        raise ValueError("knowledge resource fields must be strings")
+    if len(set(binding.values())) != 3 or any(
+        key not in fields or fields[key].type != "string" or fields[key].input_port is not None
+        for key in binding.values()
+    ):
+        raise ValueError("knowledge resources require three unconnected string fields")
+    return binding
 
 
 def _inline_connection_binding(definition):
@@ -535,6 +553,12 @@ def validate_node_definition(definition: NodeDefinition) -> None:
     if len(set(field_keys)) != len(field_keys):
         raise ValueError("configuration field keys must be unique")
     resource_input = _resource_binding(definition)
+    _memory_binding(definition)
+    if (
+        definition.publication_output_port is not None
+        and definition.publication_output_port not in definition.output_ports
+    ):
+        raise ValueError("publication port must be a declared output")
     if "provider_profile_input" in (definition.presentation or {}):
         raise ValueError("provider profile declarations are no longer supported")
     _inline_connection_binding(definition)

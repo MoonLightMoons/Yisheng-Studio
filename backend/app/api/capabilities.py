@@ -22,7 +22,7 @@ from ..domain.workflow import (
 )
 
 router = APIRouter(prefix="/api/v1")
-WORKFLOW_CAPABILITY_SCHEMA_VERSION = "1.20"
+WORKFLOW_CAPABILITY_SCHEMA_VERSION = "1.21"
 
 
 class WorkflowGraphConstraints(BaseModel):

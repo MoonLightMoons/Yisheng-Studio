@@ -419,5 +419,42 @@ async def execute_workflow_run(
                     type="ALL_OUTPUTS_FAILED", message="全部输出节点执行失败"
                 )
     run.finished_at = now()
+    if run.status == WorkflowRunStatus.COMPLETED:
+        from .workflow_memory import prepare_knowledge_publications
+
+        # Completion is committed only after publication preparation.  Cancel
+        # requests must continue to see an active run while checkpoint IO awaits.
+        run.status = WorkflowRunStatus.RUNNING
+        try:
+            async with store.mutation_lock(run.project_id):
+                publications = await prepare_knowledge_publications(store, run, cancel_event)
+                if cancel_event.is_set() or run.cancel_requested:
+                    raise NodeExecutionCancelled()
+                run.status = WorkflowRunStatus.COMPLETED
+                run.knowledge_publications = publications
+                for record in run.nodes:
+                    publication = publications.get(record.node_id)
+                    if publication and record.agent_report is not None:
+                        record.agent_report.update(
+                            knowledge_version=publication["version_id"],
+                            knowledge_branch_id=publication["branch_id"],
+                        )
+                store.save_workflow_run(run)
+            return run
+        except NodeExecutionCancelled:
+            run.status = WorkflowRunStatus.CANCELLED
+            run.cancel_requested = True
+        except Exception:
+            logger.exception("knowledge publication failed run=%s", run.id)
+            run.status = WorkflowRunStatus.FAILED
+            run.error = WorkflowRunError(
+                type="KNOWLEDGE_PUBLICATION_FAILED", message="知识版本发布失败"
+            )
+        run.knowledge_publications = {}
+        for record in run.nodes:
+            if record.agent_report:
+                record.agent_report.pop("knowledge_version", None)
+                record.agent_report.pop("knowledge_branch_id", None)
+                record.agent_report.pop("knowledge_item_count", None)
     store.save_workflow_run(run)
     return run

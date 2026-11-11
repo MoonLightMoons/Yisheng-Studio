@@ -12,7 +12,7 @@ const registry = () => createNodeRegistry(readCapabilities(structuredClone(catal
 describe('live Agent capability contract', () => {
   it('accepts the new directory and retains supported old versions', () => {
     const r = registry()
-    expect(r.capabilities.schemaVersion).toBe('1.20'); expect(supportsWorkflowFeatures('1.19')).toBe(true); expect(supportsWorkflowFeatures('1.18')).toBe(true); expect(supportsWorkflowFeatures('1.21')).toBe(false)
+    expect(r.capabilities.schemaVersion).toBe('1.20'); expect(supportsWorkflowFeatures('1.19')).toBe(true); expect(supportsWorkflowFeatures('1.18')).toBe(true); expect(supportsWorkflowFeatures('1.21')).toBe(true); expect(supportsWorkflowFeatures('1.22')).toBe(false)
     expect(readCapabilities(structuredClone(older)).schemaVersion).toBe('1.19')
     expect(r.kind('agent_translate')).toMatchObject({ agentReport: true, requiredInputPorts: ['transcript', 'llm_model'] })
     expect(r.inputPortsForNode('agent_translate')).toEqual(expect.arrayContaining(['context', 'translation_options', 'agent_options', 'group_corpus']))

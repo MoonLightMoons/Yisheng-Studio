@@ -21,7 +21,7 @@ class AgentOptions(BaseModel):
     max_requests: int = Field(default=64, ge=3, le=200)
     max_memory_items: int = Field(default=100, ge=0, le=500)
     max_retrieval_characters: int = Field(default=12000, ge=0, le=60000)
-    max_tool_steps: int = Field(default=2, ge=0, le=8)
+    max_tool_steps: int = Field(default=2, ge=0, le=64, json_schema_extra={"creation_default": 8})
 
 
 class MemoryEvidence(BaseModel):

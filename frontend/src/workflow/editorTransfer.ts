@@ -174,6 +174,8 @@ export function validateTransferGraph(graph: unknown, registry: NodeRegistry): W
 function portable(graph: WorkflowDocumentInput, registry: NodeRegistry): WorkflowDocumentInput {
   const result = validateTransferGraph({ nodes: graph.nodes, edges: graph.edges }, registry)
   for (const node of result.nodes) {
+    const memoryInput = registry.kind(node.type)?.memoryInput
+    if (memoryInput) for (const key of Object.values(memoryInput)) node.config[key] = ''
     const resultInput = registry.kind(node.type)?.resultInput
     if (resultInput) { node.config[resultInput.groupKey] = ''; node.config[resultInput.selectionKey] = [] }
     const resource = registry.kind(node.type)?.resourceInput

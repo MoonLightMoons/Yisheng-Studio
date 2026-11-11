@@ -43,6 +43,7 @@ class AgentTranslationResult:
     usage: dict[str, int]
     memory_candidates: list[dict]
     review_summary: dict
+    knowledge_items: list[dict] | None = None
 
 
 def _client():
@@ -156,52 +157,8 @@ def _sources(items, corpus, source_id):
                 "evidence_allowed": audio_id in permitted,
             }
         )
-    return sources, permitted, index
-
-
-def _claims(value, sources, permitted, maximum):
-    if not isinstance(value, list) or len(value) > maximum:
-        _fail("MEMORY_INVALID", "Agent 记忆条目超限或格式无效")
-    result = []
-    for claim in value:
-        from ..domain.agent_translation import MemoryItem
-
-        try:
-            claim = MemoryItem.model_validate(claim).model_dump(mode="json")
-        except (ValueError, TypeError):
-            _fail("MEMORY_INVALID", "Agent 记忆条目或证据超出协议边界")
-        if (
-            not isinstance(claim, dict)
-            or set(claim) != {"kind", "key", "value", "evidence"}
-            or claim["kind"] not in {"term", "character", "relationship", "plot"}
-            or any(
-                not isinstance(claim[key], str) or not claim[key].strip()
-                for key in ("key", "value")
-            )
-            or not isinstance(claim["evidence"], list)
-            or not 1 <= len(claim["evidence"]) <= 20
-        ):
-            _fail("MEMORY_INVALID", "Agent 记忆条目必须包含可追溯证据")
-        for evidence in claim["evidence"]:
-            if (
-                not isinstance(evidence, dict)
-                or set(evidence) != {"source_id", "segment_id", "quote"}
-                or any(
-                    not isinstance(evidence[key], str) or not evidence[key]
-                    for key in ("source_id", "segment_id", "quote")
-                )
-            ):
-                _fail("MEMORY_INVALID", "Agent 记忆证据无效")
-            source, segment, quote = (evidence[key] for key in ("source_id", "segment_id", "quote"))
-            if (
-                source not in permitted
-                or segment not in sources.get(source, {})
-                or quote not in sources[source][segment]
-            ):
-                _fail("MEMORY_INVALID", "Agent 记忆证据必须匹配当前或已完成前驱文本")
-        if claim not in result:
-            result.append(copy.deepcopy(claim))
-    return result
+    sources = {key: value for key, value in sources.items() if key in permitted}
+    return sources, permitted, [entry for entry in index if entry["evidence_allowed"]]
 
 
 class _Session:
@@ -372,6 +329,9 @@ async def _run(
     corpus,
     memory,
     source_id,
+    knowledge_items=None,
+    group_audio_ids=None,
+    visibility_sequence=None,
 ):
     sources, permitted, index = _sources(records, corpus, source_id)
     prior = [] if memory is None else memory.get("items")
@@ -389,47 +349,290 @@ async def _run(
         session = _Session(
             client, connection, api_key, model, additional_parameters, options, max_attempts
         )
+        from ..domain.agent_translation import packet_digest
+        from ..domain.knowledge import (
+            KnowledgeItem,
+            knowledge_conflicts,
+            knowledge_metadata,
+            propose_items,
+            validate_knowledge_limits,
+            visible_items,
+        )
+
+        persistent = knowledge_items is not None
+        fallback_order = [
+            member["audio_id"]
+            for member in sorted(
+                (corpus or {}).get("members", []), key=lambda member: member["sequence"]
+            )
+            if member["audio_id"] in sources
+        ]
+        order = list(group_audio_ids or fallback_order or sources)
+        if source_id not in order:
+            _fail("INPUT_INVALID", "当前来源不在知识组顺序中")
+        sequence = (
+            visibility_sequence if visibility_sequence is not None else order.index(source_id) + 1
+        )
+        if (
+            type(sequence) is not int
+            or not 1 <= sequence <= len(order)
+            or order[sequence - 1] != source_id
+        ):
+            _fail("INPUT_INVALID", "知识组来源顺序无效")
+        sources = {key: value for key, value in sources.items() if key in order[:sequence]}
+        if persistent:
+            prior = [
+                item
+                for item in prior
+                if all(evidence["source_id"] in order[:sequence] for evidence in item["evidence"])
+            ]
+        index = [entry for entry in index if entry["source_id"] in sources]
+        try:
+            draft = [
+                KnowledgeItem.model_validate(item).model_dump(mode="json")
+                for item in (knowledge_items or [])
+            ]
+            validate_knowledge_limits(draft)
+        except (ValueError, TypeError):
+            _fail("MEMORY_INVALID", "冻结知识无效")
+        # Legacy packets have already been validated by the runtime. Keep their evidence
+        # as a trusted baseline, never use it to authorize new quotes.
+        for legacy in prior:
+            body = {**legacy, "certainty": "inferred", "supersedes": []}
+            item = {**body, "id": "kbi_" + packet_digest(body), "visibility_sequence": 1}
+            if not persistent and not any(old["id"] == item["id"] for old in draft):
+                draft.append(item)
+        merged = prior[:]
+        initial_ids = {item["id"] for item in draft}
+        memory_queries, memory_proposals, legacy_analysis_proposals = 0, 0, 0
+        last_tool = None
+
+        def visible():
+            return visible_items(draft, sequence)
+
+        def presented(item):
+            metadata = knowledge_metadata(item, visible())
+            return {
+                **copy.deepcopy(item),
+                "supersedes": metadata["supersedes"],
+                "superseded_by": metadata["superseded_by"],
+                "conflicts_with": metadata["conflicts"],
+            }
+
+        def consume_result(value):
+            size = len(_encoded(value).decode("utf-8"))
+            if session.retrieved + size > options.max_retrieval_characters:
+                _fail("TOOL_BUDGET_EXHAUSTED", "Agent 本地检索字符预算耗尽")
+            session.retrieved += size
+            return value
+
+        def propose(proposals):
+            nonlocal draft, merged, memory_proposals
+            memory_proposals += 1
+            if not isinstance(proposals, list) or not 1 <= len(proposals) <= 100:
+                _fail("MEMORY_INVALID", "Agent 知识提案批次无效")
+            try:
+                updated = propose_items(draft, proposals, sources, order, sequence)
+            except (ValueError, TypeError):
+                _fail("MEMORY_INVALID", "Agent 知识提案或证据无效")
+            old_ids = {item["id"] for item in draft}
+            results = []
+            for raw in proposals:
+                from ..domain.knowledge import KnowledgeProposal
+
+                body = KnowledgeProposal.model_validate(raw).model_dump(mode="json")
+                item_id = "kbi_" + packet_digest(body)
+                updated_item = next(item for item in updated if item["id"] == item_id)
+                conflicts = knowledge_conflicts(updated_item, visible_items(updated, sequence))
+                results.append(
+                    {
+                        "id": item_id,
+                        "status": "existing"
+                        if item_id in old_ids
+                        else ("conflict" if conflicts else "added"),
+                        "conflicts_with": conflicts,
+                    }
+                )
+                old_ids.add(item_id)
+            # Validate capacity before committing the entire proposal batch.
+            new_legacy = merged[:]
+            for item in visible_items(updated, sequence):
+                if item["id"] in {entry["id"] for entry in draft}:
+                    continue
+                legacy = {
+                    key: copy.deepcopy(item[key]) for key in ("kind", "key", "value", "evidence")
+                }
+                if legacy not in new_legacy:
+                    new_legacy.append(legacy)
+            if persistent:
+                if len({item["id"] for item in updated} - initial_ids) > options.max_memory_items:
+                    _fail("MEMORY_BUDGET_EXHAUSTED", "Agent 本次新增知识预算耗尽")
+                new_legacy = (
+                    new_legacy[-options.max_memory_items :] if options.max_memory_items else []
+                )
+            elif len(new_legacy) > options.max_memory_items:
+                _fail("MEMORY_BUDGET_EXHAUSTED", "Agent 记忆预算不足以保留既有记忆及冲突证据")
+            draft, merged = updated, new_legacy
+            return {
+                "action": "propose_memory",
+                "results": results,
+                "draft": {
+                    "item_count": len(visible()),
+                    "added_count": len({item["id"] for item in updated} - initial_ids),
+                },
+            }
+
+        def tool(action):
+            nonlocal memory_queries
+            name = action.get("action")
+            if name not in {"query_memory", "propose_memory"}:
+                return session.tool(action, sources)
+            if session.tool_steps >= options.max_tool_steps:
+                _fail("TOOL_BUDGET_EXHAUSTED", "Agent 本地工具步数预算耗尽")
+            session.tool_steps += 1
+            if name == "propose_memory":
+                if set(action) != {"action", "proposals"}:
+                    _fail("TOOL_INVALID", "Agent 知识提案参数无效")
+                if not isinstance(action["proposals"], list) or any(
+                    not isinstance(item, dict) or "certainty" not in item
+                    for item in action["proposals"]
+                ):
+                    _fail("MEMORY_INVALID", "Agent 知识提案必须显式声明确定性")
+                return propose(action["proposals"])
+            if (
+                set(action) != {"action", "query", "kinds", "limit"}
+                or not isinstance(action["query"], str)
+                or not 1 <= len(action["query"]) <= 256
+                or not isinstance(action["kinds"], list)
+                or not action["kinds"]
+                or any(
+                    kind not in {"term", "character", "relationship", "plot"}
+                    for kind in action["kinds"]
+                )
+                or type(action["limit"]) is not int
+                or not 1 <= action["limit"] <= 20
+            ):
+                _fail("TOOL_INVALID", "Agent 知识查询参数无效")
+            memory_queries += 1
+            matches = [
+                copy.deepcopy(item)
+                for item in visible()
+                if item["kind"] in action["kinds"]
+                and action["query"].casefold() in (item["key"] + " " + item["value"]).casefold()
+            ]
+            matches = [presented(item) for item in matches]
+            return consume_result(
+                {
+                    "action": name,
+                    "items": matches[: action["limit"]],
+                    "truncated": len(matches) > action["limit"],
+                }
+            )
+
+        async def stage_request(stage, data, validate):
+            nonlocal last_tool
+            while True:
+                supplied = {
+                    **data,
+                    "memory_summary": {
+                        "visible_count": len(visible()),
+                        "draft_item_count": len(visible()),
+                    },
+                    "tools": TOOL_SCHEMAS,
+                    "remaining_tool_steps": options.max_tool_steps - session.tool_steps,
+                    "remaining_requests": options.max_requests - session.count,
+                    "remaining_memory_items": max(
+                        0,
+                        options.max_memory_items
+                        - (
+                            len({item["id"] for item in draft} - initial_ids)
+                            if persistent
+                            else len(merged)
+                        ),
+                    ),
+                }
+                if last_tool is not None:
+                    supplied["tool_result"] = last_tool
+                text = " ".join(item["text"] for item in data.get("items", []))
+                relevant = []
+                for item in visible():
+                    if (
+                        item["kind"] not in {"term", "character"}
+                        or item["key"].casefold() not in text.casefold()
+                    ):
+                        continue
+                    item = presented(item)
+                    size = len(_encoded(item).decode("utf-8"))
+                    if session.retrieved + size > options.max_retrieval_characters:
+                        break
+                    relevant.append(copy.deepcopy(item))
+                    session.retrieved += size
+                    if len(relevant) == 8:
+                        break
+                supplied["relevant_memory"] = relevant
+
+                def validate_stage(value):
+                    if value.get("action") in {"search", "read", "query_memory", "propose_memory"}:
+                        return True, value
+                    return False, validate(value)
+
+                is_tool, value = await session.request(stage, supplied, validate_stage)
+                if is_tool:
+                    last_tool = tool(value)
+                    continue
+                return value
+
         base = {
             "translation_context": context,
             "source_language_hint": source_language,
             "source_id": source_id,
-            "memory": prior,
         }
-        merged = prior[:]
         for items, before, after in baseline._batches(
             records, batch_size, max_batch_characters, context_segments
         ):
-            remaining = max(0, options.max_memory_items - len(merged))
-            analysis_base = {
+            remaining = max(
+                0,
+                options.max_memory_items
+                - (
+                    len({item["id"] for item in draft} - initial_ids) if persistent else len(merged)
+                ),
+            )
+            analysis_data = {
                 **base,
                 "items": items,
                 "context_before": before,
                 "context_after": after,
                 "corpus_index": index,
-                "tools": TOOL_SCHEMAS,
                 "remaining_memory_items": remaining,
-                "remaining_tool_steps": options.max_tool_steps - session.tool_steps,
             }
-            analysis_data = analysis_base
-            while True:
-                action = await session.request("analysis", analysis_data, lambda value: value)
-                if action.get("action") == "analyze":
-                    if set(action) != {"action", "memory_candidates"}:
-                        _fail()
-                    candidates = _claims(action["memory_candidates"], sources, permitted, remaining)
-                    break
-                tool_result = session.tool(action, sources)
-                analysis_data = {
-                    **analysis_base,
-                    "tool_result": tool_result,
-                    "remaining_tool_steps": options.max_tool_steps - session.tool_steps,
-                }
-            for candidate in candidates:
-                if candidate not in merged:
-                    merged.append(candidate)
-            if len(merged) > options.max_memory_items:
-                _fail("MEMORY_BUDGET_EXHAUSTED", "Agent 记忆预算不足以保留既有记忆及冲突证据")
-            base["memory"] = copy.deepcopy(merged)
+
+            def analyze(action):
+                nonlocal legacy_analysis_proposals
+                if action.get("action") != "analyze" or set(action) not in (
+                    {"action"},
+                    {"action", "memory_candidates"},
+                ):
+                    _fail()
+                candidates = action.get("memory_candidates", [])
+                if candidates:
+                    # Compatibility extraction is part of the bounded analysis stage,
+                    # not an additional model-requested tool invocation.
+                    legacy_analysis_proposals += 1
+                    if not isinstance(candidates, list) or any(
+                        not isinstance(item, dict) for item in candidates
+                    ):
+                        _fail("MEMORY_INVALID", "Agent 记忆条目无效")
+                    propose(
+                        [
+                            {**item, "certainty": item.get("certainty", "inferred")}
+                            for item in candidates
+                        ]
+                    )
+                elif not isinstance(candidates, list):
+                    _fail("MEMORY_INVALID", "Agent 记忆条目无效")
+                return None
+
+            await stage_request("analysis", analysis_data, analyze)
             data = {**base, "items": items, "context_before": before, "context_after": after}
             if language is not None:
                 data["output_language"] = language
@@ -446,7 +649,7 @@ async def _run(
                     _fail()
                 return output, detected
 
-            result, detected = await session.request(
+            result, detected = await stage_request(
                 "translate", data, lambda value: parse(value, {item["id"] for item in items})
             )
             language = detected
@@ -458,7 +661,7 @@ async def _run(
                         {"id": key, "translation": value} for key, value in result.items()
                     ],
                 }
-                review = await session.request(
+                review = await stage_request(
                     "review", review_data, lambda value: _review(value, set(result))
                 )
                 reviews += 1
@@ -475,7 +678,7 @@ async def _run(
                     "issues": review["issues"],
                     "current_translations": review_data["translations"],
                 }
-                fixed, _ = await session.request(
+                fixed, _ = await stage_request(
                     "repair", repair_data, lambda value: parse(value, flagged)
                 )
                 result.update(fixed)
@@ -498,7 +701,12 @@ async def _run(
                 "repairs": repairs,
                 "tool_steps": session.tool_steps,
                 "retrieved_characters": session.retrieved,
+                "memory_queries": memory_queries,
+                "memory_proposals": memory_proposals,
+                "legacy_analysis_proposals": legacy_analysis_proposals,
+                "memory_items_added": len({item["id"] for item in draft} - initial_ids),
             },
+            copy.deepcopy(draft) if persistent else None,
         )
 
 
@@ -520,6 +728,9 @@ async def translate(
     group_corpus=None,
     memory=None,
     source_id,
+    knowledge_items=None,
+    group_audio_ids=None,
+    visibility_sequence=None,
 ):
     """Translate frozen current text and return only fully reviewed, evidenced results."""
     parameters = {} if additional_parameters is None else additional_parameters
@@ -577,6 +788,9 @@ async def translate(
             copy.deepcopy(group_corpus),
             copy.deepcopy(memory),
             source_id,
+            copy.deepcopy(knowledge_items),
+            copy.deepcopy(group_audio_ids),
+            visibility_sequence,
         )
     )
     cancelled = asyncio.create_task(cancel_event.wait())

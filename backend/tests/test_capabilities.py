@@ -28,7 +28,7 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
     body = response.json()
     assert set(body) == {"schema_version", "workflow", "asr", "export", "languages"}
     assert body["schema_version"] == "1.0"
-    assert body["workflow"]["schema_version"] == "1.20"
+    assert body["workflow"]["schema_version"] == "1.21"
     assert [
         port for port in body["workflow"]["ports"] if port["id"] in {"audio", "transcript", "text"}
     ] == [
@@ -73,6 +73,7 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
     assert set(nodes) == {
         "audio_input",
         "group_info",
+        "group_knowledge",
         "group_text",
         "group_transcript",
         "agent_translate",
@@ -105,7 +106,14 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
         category: {node["type"] for node in nodes.values() if node["category"]["id"] == category}
         for category in {node["category"]["id"] for node in nodes.values()}
     } == {
-        "input": {"audio_input", "source_info", "group_info", "group_text", "group_transcript"},
+        "input": {
+            "audio_input",
+            "source_info",
+            "group_info",
+            "group_knowledge",
+            "group_text",
+            "group_transcript",
+        },
         "preprocessing": {"preprocess"},
         "speech_recognition": {
             "asr",

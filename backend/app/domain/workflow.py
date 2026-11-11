@@ -324,12 +324,15 @@ class WorkflowRun(BaseModel):
     request_id: str | None = None
     request_digest: str | None = None
     memory_predecessors: dict[str, dict[str, object]] = Field(default_factory=dict)
+    knowledge_publications: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
     def serialize_run(self, handler):
         data = handler(self)
         if not self.memory_predecessors:
             data.pop("memory_predecessors", None)
+        if not self.knowledge_publications:
+            data.pop("knowledge_publications", None)
         for key in (
             "rerun",
             "source_identity",

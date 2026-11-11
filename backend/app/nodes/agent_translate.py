@@ -16,7 +16,7 @@ async def execute(context):
     from ..adapters.agent_translation import translate
     from ..application.workflow_asr import TranscriptData, _write_bytes
     from ..application.workflow_groups import source_group_id
-    from ..application.workflow_memory import memory_for_node
+    from ..application.workflow_memory import knowledge_for_node, memory_for_node
     from ..domain.configuration import resolve_model
     from ..domain.current_text import read_current_text, with_current_text
     from ..domain.group_corpus import GroupCorpus
@@ -47,6 +47,15 @@ async def execute(context):
         if context.run.audio_id not in {m["audio_id"] for m in corpus["members"]}:
             raise NodeExecutionError("GROUP_TEXT_SCOPE_MISMATCH", "组文本不包含当前音频")
     memory = memory_for_node(context)
+    knowledge_draft, knowledge_items, knowledge_sequence = knowledge_for_node(context)
+    if knowledge_draft is not None:
+        memory = new_memory(
+            [
+                {key: item[key] for key in ("kind", "key", "value", "evidence")}
+                for item in knowledge_items[-agent_options.max_memory_items :]
+                if agent_options.max_memory_items
+            ]
+        )
     connection, model, parameters, api_key = await resolve_model(
         context, context.input("llm_model").value, "translation", options.timeout_seconds
     )
@@ -67,6 +76,9 @@ async def execute(context):
         group_corpus=corpus,
         memory=memory,
         source_id=context.run.audio_id,
+        knowledge_items=knowledge_items,
+        group_audio_ids=knowledge_draft["group_audio_ids"] if knowledge_draft else None,
+        visibility_sequence=knowledge_sequence,
     )
     mapping = translated.translations
     if set(mapping) != {i["id"] for i in items} or any(
@@ -96,9 +108,37 @@ async def execute(context):
                     "AGENT_MEMORY_EVIDENCE_INVALID", "Agent记忆没有有效的文本依据"
                 )
         candidates.append(item)
+    if knowledge_draft is not None:
+        candidates = (
+            candidates[-agent_options.max_memory_items :] if agent_options.max_memory_items else []
+        )
     if len(candidates) > agent_options.max_memory_items:
         raise NodeExecutionError("AGENT_MEMORY_LIMIT", "Agent记忆超出本次条目限制")
     packet = new_memory(candidates, memory["digest"] if memory else None)
+    if knowledge_draft is not None:
+        from ..domain.knowledge import KnowledgeDraft, propose_items
+
+        # The engine returns a full visible draft; revalidate each new assertion at
+        # the node boundary and preserve baseline facts hidden by plot order.
+        originals = {item["id"]: item for item in knowledge_draft["items"]}
+        proposals = [
+            {key: value for key, value in item.items() if key not in {"id", "visibility_sequence"}}
+            for item in (translated.knowledge_items or [])
+            if item["id"] not in originals
+        ]
+        try:
+            knowledge_draft["items"] = propose_items(
+                knowledge_draft["items"],
+                proposals,
+                sources,
+                knowledge_draft["group_audio_ids"],
+                knowledge_sequence,
+            )
+            knowledge_draft = KnowledgeDraft.model_validate(knowledge_draft).model_dump(mode="json")
+        except ValueError:
+            raise NodeExecutionError(
+                "KNOWLEDGE_EVIDENCE_INVALID", "知识草稿没有有效的可见来源依据"
+            ) from None
     transcript = upstream.model_copy(deep=True)
     for segment in transcript.segments:
         segment.translated_text = mapping[segment.id]
@@ -124,6 +164,11 @@ async def execute(context):
         "tool_steps": translated.review_summary.get("tool_steps", 0),
         "retrieved_characters": translated.review_summary.get("retrieved_characters", 0),
         "usage": translated.usage,
+        "memory_queries": translated.review_summary.get("memory_queries", 0),
+        "memory_proposals": translated.review_summary.get("memory_proposals", 0),
+        "memory_items_added": translated.review_summary.get("memory_items_added", 0),
+        "knowledge_item_count": len(knowledge_draft["items"]) if knowledge_draft else 0,
+        "legacy_analysis_proposals": translated.review_summary.get("legacy_analysis_proposals", 0),
         "source_refs": [
             {"audio_id": m["audio_id"], "run_id": m["run_id"], "node_id": m["node_id"]}
             for m in (corpus or {}).get("members", [])
@@ -141,6 +186,7 @@ async def execute(context):
     result = NodeResult(artifact=artifact, agent_report=report)
     result.add("transcript", TranscriptData(path=target, transcript=transcript))
     result.add("agent_memory", packet)
+    result.add("knowledge_draft", knowledge_draft)
     result.add("report", json.dumps(report, ensure_ascii=False))
     return result
 
@@ -152,10 +198,11 @@ def definition():
         type="agent_translate",
         label="Agent翻译",
         execute=execute,
-        input_ports=(*base.input_ports, "agent_options", "group_corpus"),
-        output_ports=("transcript", "agent_memory", "report"),
-        execution_version="1",
+        input_ports=(*base.input_ports, "agent_options", "group_corpus", "group_knowledge"),
+        output_ports=("transcript", "agent_memory", "knowledge_draft", "report"),
+        execution_version="2",
         memory_output_port="agent_memory",
+        publication_output_port="knowledge_draft",
         presentation={"agent_report": True},
     )
 

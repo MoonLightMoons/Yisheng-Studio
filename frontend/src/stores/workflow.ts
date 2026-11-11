@@ -48,7 +48,7 @@ export const WORKFLOW_RESOURCE_HEIGHT = 236
 export const WORKFLOW_PREVIEW_HEIGHT = 190
 export function workflowVisibleFields(node: { type: NodeType; id?: string; config?: Record<string, unknown> }, registry: NodeRegistry, edges: readonly WorkflowEdge[] = []) {
   const kind = registry.kind(node.type)
-  return registry.fieldsForNode(node.type, node.config).filter((field) => ![kind?.resultInput?.groupKey, kind?.resultInput?.selectionKey].includes(field.key) && field.key !== kind?.resourceInput?.configKey && field.key !== kind?.resourceInput?.collectionKey && field.key !== kind?.resourceInput?.groupKey
+  return registry.fieldsForNode(node.type, node.config).filter((field) => !Object.values(kind?.memoryInput || {}).includes(field.key) && ![kind?.resultInput?.groupKey, kind?.resultInput?.selectionKey].includes(field.key) && field.key !== kind?.resourceInput?.configKey && field.key !== kind?.resourceInput?.collectionKey && field.key !== kind?.resourceInput?.groupKey
     && !inlineConnectionKeys(kind).includes(field.key)
     && !(field.inputPort && edges.some((edge) => edge.target === node.id && edge.target_port === field.inputPort)))
 }
@@ -57,14 +57,14 @@ export function workflowFieldsHeight(type: NodeType, registry: NodeRegistry, nod
   const connection = kind?.inlineConnectionInput
   const connectionFields = connection ? [connection.baseUrlKey, connection.timeoutKey, connection.regionKey].filter((key): key is string => key != null).map(key => kind!.fields.find(field => field.key === key)).filter(Boolean) : []
   const connectionHeight = connection ? connectionFields.reduce((height, field) => height + workflowFieldHeight(field!), 0) + 112 : 0
-  return connectionHeight + registry.fieldsForNode(type, config).filter(field => ![kind?.resultInput?.groupKey, kind?.resultInput?.selectionKey].includes(field.key) && field.key !== kind?.resourceInput?.configKey && field.key !== kind?.resourceInput?.collectionKey && field.key !== kind?.resourceInput?.groupKey && !inlineConnectionKeys(kind).includes(field.key))
+  return connectionHeight + registry.fieldsForNode(type, config).filter(field => !Object.values(kind?.memoryInput || {}).includes(field.key) && ![kind?.resultInput?.groupKey, kind?.resultInput?.selectionKey].includes(field.key) && field.key !== kind?.resourceInput?.configKey && field.key !== kind?.resourceInput?.collectionKey && field.key !== kind?.resourceInput?.groupKey && !inlineConnectionKeys(kind).includes(field.key))
     .reduce((height, field) => height + (field.inputPort && edges.some(edge => edge.target === nodeId && edge.target_port === field.inputPort) ? 32 : workflowFieldHeight(field)), 0)
 }
 export function workflowNodeHeight(type: NodeType, registry: NodeRegistry, nodeId?: string, edges: readonly WorkflowEdge[] = [], config: Record<string, unknown> = {}): number {
   const kind = registry.kind(type)
   const bodyY = workflowNodeFieldsY(type, registry, config)
   return Math.max(WORKFLOW_NODE_HEIGHT + bodyY - WORKFLOW_NODE_FIELDS_Y, bodyY + workflowFieldsHeight(type, registry, nodeId, edges, config)
-    + (kind?.resourceInput ? kind.resourceInput.groupKey || kind.resourceInput.resourceType === 'audio_group' ? 140 : kind.resourceInput.collectionKey ? WORKFLOW_RESOURCE_HEIGHT + 80 : WORKFLOW_RESOURCE_HEIGHT : 0) + (kind?.resultInput ? 380 : 0) + (kind?.preview ? WORKFLOW_PREVIEW_HEIGHT : 0) + WORKFLOW_NODE_BODY_BOTTOM)
+    + (kind?.resourceInput ? kind.resourceInput.groupKey || kind.resourceInput.resourceType === 'audio_group' ? 140 : kind.resourceInput.collectionKey ? WORKFLOW_RESOURCE_HEIGHT + 80 : WORKFLOW_RESOURCE_HEIGHT : 0) + (kind?.memoryInput ? 200 : 0) + (kind?.resultInput ? 380 : 0) + (kind?.preview ? WORKFLOW_PREVIEW_HEIGHT : 0) + WORKFLOW_NODE_BODY_BOTTOM)
 }
 export const WORKFLOW_NODE_ROW_GAP = 28
 export interface WorkflowNodeSize {
@@ -83,7 +83,7 @@ export interface WorkflowNode {
 export function workflowNodeSize(node: Pick<WorkflowNode, 'type' | 'size'> & { id?: string; config?: Record<string, unknown> }, registry?: NodeRegistry | null, measuredMin?: WorkflowNodeSize, edges: readonly WorkflowEdge[] = []): WorkflowNodeSize {
   const dimension = (value: number | undefined) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   return {
-    width: Math.max(registry?.kind(node.type)?.resultInput ? 360 : registry?.kind(node.type)?.resourceInput?.groupKey ? 316 : registry?.kind(node.type)?.resourceInput?.collectionKey ? 440 : registry?.kind(node.type)?.preview?.renderer === 'audio' ? 316 : WORKFLOW_NODE_WIDTH,
+    width: Math.max(registry?.kind(node.type)?.memoryInput ? 360 : registry?.kind(node.type)?.resultInput ? 360 : registry?.kind(node.type)?.resourceInput?.groupKey ? 316 : registry?.kind(node.type)?.resourceInput?.collectionKey ? 440 : registry?.kind(node.type)?.preview?.renderer === 'audio' ? 316 : WORKFLOW_NODE_WIDTH,
       registry?.fieldsForNode(node.type, node.config).length ? WORKFLOW_NODE_FORM_WIDTH : 0,
       registry?.kind(node.type)?.inlineConnectionInput ? WORKFLOW_NODE_CONNECTION_WIDTH : 0,
       dimension(node.size?.width), dimension(measuredMin?.width)),
@@ -151,7 +151,7 @@ export type WorkflowParameterSource = { kind: 'config' } | {
 }
 
 export interface AgentMemoryItem { kind: string; key: string; value: string; evidence: { source_id: string; segment_id: string; quote: string }[] }
-export interface AgentReport { memory_items?: AgentMemoryItem[]; tool_steps?: number; retrieved_characters?: number; usage?: Record<string, number>; stage: string; request_count: number; review_rounds: number; issues_found: number; memory_version: string; memory_item_count: number; source_refs: unknown[] }
+export interface AgentReport { memory_queries?: number; memory_proposals?: number; memory_items_added?: number; knowledge_branch_id?: string | null; knowledge_version?: string | null; knowledge_item_count?: number; memory_items?: AgentMemoryItem[]; tool_steps?: number; retrieved_characters?: number; usage?: Record<string, number>; stage: string; request_count: number; review_rounds: number; issues_found: number; memory_version: string; memory_item_count: number; source_refs: unknown[] }
 export interface WorkflowNodeRun {
   agent_report?: AgentReport | null
   execution_kind?: 'executed' | 'reused' | null
@@ -362,6 +362,7 @@ function readRun(value: unknown): WorkflowRun {
       throw message('workflow.invalidRun')
     }
     if (node.agent_report != null && (typeof node.agent_report.stage !== 'string' || typeof node.agent_report.memory_version !== 'string' || !Array.isArray(node.agent_report.source_refs) || [node.agent_report.request_count, node.agent_report.review_rounds, node.agent_report.issues_found, node.agent_report.memory_item_count].some(value => !Number.isInteger(value) || value < 0))) throw message('workflow.invalidRun')
+    if (node.agent_report && ['memory_queries', 'memory_proposals', 'memory_items_added', 'knowledge_item_count'].some(key => { const value = node.agent_report![key as keyof AgentReport]; return value != null && (!Number.isInteger(value) || Number(value) < 0) })) throw message('workflow.invalidRun')
     if (node.agent_report?.memory_items != null && (!Array.isArray(node.agent_report.memory_items) || node.agent_report.memory_items.some(item => !item || typeof item.kind !== 'string' || typeof item.key !== 'string' || typeof item.value !== 'string' || !Array.isArray(item.evidence) || item.evidence.some(evidence => !evidence || !['source_id', 'segment_id', 'quote'].every(key => typeof evidence[key as keyof typeof evidence] === 'string'))))) throw message('workflow.invalidRun')
     readArtifact(node.artifact)
     const recordObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)

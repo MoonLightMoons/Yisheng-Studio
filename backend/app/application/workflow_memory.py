@@ -61,6 +61,17 @@ async def predecessor_memories(store, run, source_node_id, source_sequence):
             "group_digest": packet_digest(group),
             "digest": memory["digest"],
         }
+        publication_port = NODE_DEFINITIONS[node.type].publication_output_port
+        if publication_port and publication_port in output.outputs:
+            draft = output.outputs[publication_port].value
+            if draft is not None:
+                publication = run.knowledge_publications.get(node.id)
+                if not publication:
+                    raise NodeExecutionError(
+                        "KNOWLEDGE_PREDECESSOR_INVALID", "前驱知识尚未成功发布"
+                    )
+                values[node.id]["knowledge_draft"] = draft
+                values[node.id]["knowledge_publication"] = publication
     return values
 
 
@@ -113,3 +124,104 @@ def memory_for_node(context):
     if evidence.get("source_node_id") != source or evidence.get("node_id") != context.node.id:
         raise NodeExecutionError("AGENT_MEMORY_SCOPE_MISMATCH", "记忆来源与当前分支不一致")
     return AgentMemory.model_validate(evidence["memory"]).model_dump(mode="json")
+
+
+def knowledge_for_node(context):
+    """Use a frozen baseline and the exact successful predecessor, never a head."""
+    from ..domain.knowledge import KnowledgeDraft, KnowledgeVersion, validate_order, visible_items
+    from ..domain.workflow_scope import plan_source_scope
+    from .workflow_groups import source_group_id
+
+    if "group_knowledge" not in context.inputs:
+        return None, None, None
+    baseline = KnowledgeVersion.model_validate(context.input("group_knowledge").value)
+    source_id = plan_source_scope(context.run.workflow, context.run.source_node_id).source_node_id
+    group_id = source_group_id(context.run.workflow, source_id)
+    group = context.run.workflow.group_snapshots.get(group_id, {})
+    order = group.get("audio_ids", [])
+    if baseline.group_id != group_id or context.run.audio_id not in order:
+        raise NodeExecutionError("KNOWLEDGE_SCOPE_MISMATCH", "知识版本与当前输入组不一致")
+    try:
+        validate_order(baseline.group_audio_ids, order)
+    except ValueError as error:
+        raise NodeExecutionError("KNOWLEDGE_SCOPE_MISMATCH", str(error)) from None
+    sequence = order.index(context.run.audio_id) + 1
+    items = [i.model_dump(mode="json") for i in baseline.items]
+    parent = baseline.id
+    evidence = context.run.memory_predecessors.get(context.node.id, {})
+    previous = evidence.get("knowledge_draft")
+    if previous is not None:
+        previous = KnowledgeDraft.model_validate(previous)
+        if (previous.branch_id, previous.baseline_version_id) != (baseline.branch_id, baseline.id):
+            raise NodeExecutionError("KNOWLEDGE_BASELINE_MISMATCH", "前驱知识与本次冻结基线分歧")
+        if previous.group_id != group_id or previous.group_audio_ids != order:
+            raise NodeExecutionError("KNOWLEDGE_SCOPE_MISMATCH", "前驱知识顺序与当前组不一致")
+        items = [i.model_dump(mode="json") for i in previous.items]
+        parent = evidence["knowledge_publication"]["version_id"]
+    draft = {
+        "group_id": group_id,
+        "branch_id": baseline.branch_id,
+        "parent_version_id": parent,
+        "baseline_version_id": baseline.id,
+        "group_audio_ids": order,
+        "items": items,
+    }
+    return draft, visible_items(items, sequence), sequence
+
+
+async def prepare_knowledge_publications(store, run, cancel_event):
+    """Write invisible immutable files; caller commits references with run completion."""
+    from ..domain.knowledge import KnowledgeDraft, new_version
+    from ..domain.node_execution import NodeExecutionCancelled
+    from ..domain.node_registry import NODE_DEFINITIONS
+    from ..storage.knowledge_store import KnowledgeStore
+    from .workflow_checkpoints import load_checkpoint
+
+    publications = {}
+    knowledge = KnowledgeStore(store)
+    for node in run.workflow.nodes:
+        port = NODE_DEFINITIONS[node.type].publication_output_port
+        record = next((r for r in run.nodes if r.node_id == node.id), None)
+        if (
+            not port
+            or record is None
+            or record.status != WorkflowNodeStatus.COMPLETED
+            or record.execution_kind == "reused"
+        ):
+            continue
+        if not record.checkpoint:
+            raise NodeExecutionError("KNOWLEDGE_CHECKPOINT_REQUIRED", "知识草稿缺少成功结果快照")
+        if cancel_event.is_set() or run.cancel_requested:
+            raise NodeExecutionCancelled()
+        output = await load_checkpoint(store, run, node, record.checkpoint, cancel_event)
+        raw = output.outputs[port].value
+        if raw is None:
+            continue
+        draft = KnowledgeDraft.model_validate(raw)
+        knowledge.load(
+            run.project_id,
+            draft.group_id,
+            draft.branch_id,
+            draft.parent_version_id,
+            check_order=False,
+        )
+        version = new_version(
+            **draft.model_dump(mode="json"),
+            origin="agent",
+            created_at=record.finished_at.isoformat().replace("+00:00", "Z"),
+            source_run_id=run.id,
+            source_audio_id=run.audio_id,
+            source_node_id=node.id,
+            source_checkpoint_sha256=record.checkpoint["sha256"],
+        )
+        knowledge.write_version(run.project_id, version)
+        publications[node.id] = {
+            "version_id": version.id,
+            "branch_id": version.branch_id,
+            "group_id": version.group_id,
+            "digest": version.digest,
+            "checkpoint_sha256": version.source_checkpoint_sha256,
+        }
+    if cancel_event.is_set() or run.cancel_requested:
+        raise NodeExecutionCancelled()
+    return publications

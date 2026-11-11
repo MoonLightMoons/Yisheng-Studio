@@ -36,12 +36,14 @@ def register_builtin_types(register_type, register_port):
     from ..domain.checkpoint import CheckpointCodec
     from ..domain.configuration import ConnectionBinding, ModelBinding
     from ..domain.group_corpus import GroupCorpus
+    from ..domain.knowledge import KnowledgeDraft, KnowledgeVersion
     from .configuration_values import register_configuration_types
 
     for type_id, packet_type in (
         ("agent_options", AgentOptions),
         ("agent_memory", AgentMemory),
         ("group_corpus", GroupCorpus),
+        ("group_knowledge", KnowledgeVersion),
     ):
 
         async def encode(value, context, cls=packet_type):
@@ -65,6 +67,27 @@ def register_builtin_types(register_type, register_port):
             checkpoint_codec=CheckpointCodec(type_id, "1", encode, decode),
         )
         register_port(type_id, type_id=type_id)
+
+    async def encode_draft(value, context):
+        return (
+            None if value is None else KnowledgeDraft.model_validate(value).model_dump(mode="json")
+        )
+
+    def valid_draft(value):
+        try:
+            if value is not None:
+                KnowledgeDraft.model_validate(value)
+            return True
+        except ValueError:
+            return False
+
+    register_type(
+        "knowledge_draft",
+        label="知识草稿",
+        validator=valid_draft,
+        checkpoint_codec=CheckpointCodec("knowledge_draft", "1", encode_draft, encode_draft),
+    )
+    register_port("knowledge_draft", type_id="knowledge_draft")
 
     def binding_codec(family, kind):
         async def encode(value, context):

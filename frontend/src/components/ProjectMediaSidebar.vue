@@ -6,8 +6,9 @@ import { formatBytes } from '../formatBytes'
 import type { Audio } from '../stores/projects'
 import type { BatchManifest } from '../composables/useBatchManifest'
 import type { ProjectMedia } from '../composables/useProjectMedia'
+import ProjectKnowledgePanel from './ProjectKnowledgePanel.vue'
 import AudioManifest from './AudioManifest.vue'
-const props = withDefaults(defineProps<{ media: ProjectMedia; manifest: BatchManifest; audios: readonly Audio[]; locked: boolean; suspended?: boolean; open?: boolean }>(), { open: true })
+const props = withDefaults(defineProps<{ projectId?: string; media: ProjectMedia; manifest: BatchManifest; audios: readonly Audio[]; locked: boolean; suspended?: boolean; open?: boolean }>(), { open: true })
 const emit = defineEmits<{ close: [] }>()
 const media = reactive(props.media), manifest = reactive(props.manifest)
 const tab = ref<'assets' | 'groups'>('assets'), confirming = ref(false), memberOffset = ref(0), composing = ref(false)
@@ -102,6 +103,7 @@ function pagination(page: { total: number; offset: number; items: unknown[] }) {
           <nav class="batch-actions"><button class="secondary-button compact-button" type="button" :disabled="memberOffset === 0" @click="memberOffset = Math.max(0, memberOffset - 20)">{{ t('batch.previous') }}</button><button class="secondary-button compact-button" type="button" :disabled="memberOffset + 20 >= media.draft.audio_ids.length" @click="memberOffset += 20">{{ t('batch.next') }}</button><button class="secondary-button compact-button" type="button" :disabled="busy" @click="tab = 'assets'">{{ t('media.chooseMembers') }}</button></nav>
           <div class="batch-actions"><button class="primary-button compact-button" type="submit" :disabled="busy || media.uncertain || !valid || (!media.dirty && !!media.draft.id)" data-group-save>{{ t('media.save') }}</button><button class="secondary-button compact-button" type="button" :disabled="busy" data-group-discard @click="media.discard">{{ t('media.discard') }}</button><button class="secondary-button compact-button" v-if="media.draft.id" type="button" :disabled="busy" data-group-reload @click="request(() => { void media.edit(media.draft.id) })">{{ t('media.reload') }}</button></div>
         </form>
+        <details v-if="projectId && media.editing && media.draft.id" class="media-knowledge"><summary>{{ t('workflow.knowledgeTitle') }}</summary><ProjectKnowledgePanel :key="media.draft.id" :project-id="projectId" :group-id="media.draft.id" :locked="busy || media.dirty" :suspended="!open || suspended || confirming" /></details>
       </template>
       </div>
     </div>

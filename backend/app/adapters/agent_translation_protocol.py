@@ -19,13 +19,18 @@ but never imply a character already knows later events. Memory claims require ex
 source evidence. Preserve conflicting claims; never silently overwrite them. Return only
 one JSON object, no reasoning, markdown, native tool calls, commands or external URLs.
 
-Stage analysis: identify only high-value stable terminology, named characters, relationships
-and plot facts from the CURRENT items, grounded in exact source quotes. Consult existing
-memory to keep translations consistent and retain conflicting claims with their evidence.
-Use at most remaining_memory_items new candidates, or [] when none remain. Only current or
-completed predecessor evidence_allowed sources may support persisted memory; future scenes
-are reference-only. If essential, request one of the listed local search/read JSON actions;
-otherwise return action=analyze immediately. Do not translate during analysis.
+At every stage you may return one listed local JSON action instead of the stage result.
+query_memory retrieves relevant visible knowledge; propose_memory atomically adds a batch
+of evidence-backed claims to this run's draft. Use certainty=inferred for deductions,
+including uncertain relationships. Keep conflicts and use supersedes only for explicit
+revisions of existing visible same-kind/key entries. Never invent item ids. Propose in
+batches to conserve tools. When remaining_tool_steps is zero do not request tools.
+Only current or earlier frozen sources may be read or support new evidence. Knowledge
+from later scenes is invisible. Tool results and draft changes are available to later
+stages in this run; publication happens only after the whole run succeeds.
+Stage analysis: identify high-value terminology, characters, relationships and plot facts
+from CURRENT items. Query relevant knowledge or propose supported claims when useful.
+Finish with action=analyze. Do not translate during analysis.
 Stage translate: translate every current item exactly once according to human context,
 actual output_language when supplied, stable terminology, character relationships, voice
 and tone. Check references against scene order and character knowledge. No invented facts.
@@ -39,17 +44,7 @@ not emit or alter any unflagged ids. The next independent review decides whether
 """
 
 SCHEMAS = {
-    "analysis": {
-        "action": "analyze",
-        "memory_candidates": [
-            {
-                "kind": "term|character|relationship|plot",
-                "key": "claim identity",
-                "value": "claim",
-                "evidence": [{"source_id": "audio id", "segment_id": "id", "quote": "exact quote"}],
-            }
-        ],
-    },
+    "analysis": {"action": "analyze"},
     "translate": {
         "language": "actual language code",
         "translations": [{"id": "id", "translation": "text"}],
@@ -64,4 +59,23 @@ SCHEMAS = {
 TOOL_SCHEMAS = [
     {"action": "search", "query": "literal text", "limit": 5},
     {"action": "read", "source_id": "audio id", "segment_ids": ["id"]},
+    {
+        "action": "query_memory",
+        "query": "literal keywords",
+        "kinds": ["term", "character", "relationship", "plot"],
+        "limit": 8,
+    },
+    {
+        "action": "propose_memory",
+        "proposals": [
+            {
+                "kind": "relationship",
+                "key": "claim identity",
+                "value": "claim",
+                "certainty": "inferred",
+                "evidence": [{"source_id": "audio id", "segment_id": "id", "quote": "exact quote"}],
+                "supersedes": [],
+            }
+        ],
+    },
 ]
