@@ -174,6 +174,8 @@ export function validateTransferGraph(graph: unknown, registry: NodeRegistry): W
 function portable(graph: WorkflowDocumentInput, registry: NodeRegistry): WorkflowDocumentInput {
   const result = validateTransferGraph({ nodes: graph.nodes, edges: graph.edges }, registry)
   for (const node of result.nodes) {
+    const resultInput = registry.kind(node.type)?.resultInput
+    if (resultInput) { node.config[resultInput.groupKey] = ''; node.config[resultInput.selectionKey] = [] }
     const resource = registry.kind(node.type)?.resourceInput
     if (resource) { delete node.config[resource.configKey]; if (resource.collectionKey) delete node.config[resource.collectionKey]; if (resource.groupKey) {
       const defaults = registry.createDefaultConfig(node.type, true)

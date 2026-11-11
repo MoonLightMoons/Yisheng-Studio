@@ -317,6 +317,7 @@ async def execute_workflow_run(
                     incoming.get(node_id, []),
                     checkpoints,
                     run.source_identity,
+                    run,
                 )
                 descriptor = (
                     await create_checkpoint(store, run, node, result, fingerprint, cancel_event)
@@ -328,6 +329,7 @@ async def execute_workflow_run(
                     checkpoints[node_id] = record.checkpoint
                 record.artifact = result.artifact
                 record.preview = result.preview
+                record.agent_report = result.agent_report
                 outputs_by_node[node.id] = result.outputs
                 record.status = WorkflowNodeStatus.COMPLETED
                 record.finished_at = now()

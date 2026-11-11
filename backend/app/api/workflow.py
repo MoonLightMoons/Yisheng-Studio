@@ -176,6 +176,14 @@ async def put_workflow(pid: str, body: WorkflowSaveRequest, request: Request):
                 replay=replay,
             )
             prepared, edges = normalize_workflow_graph(prepared, body.edges)
+            from ..application.workflow_resources import freeze_node_resources
+
+            resources = await freeze_node_resources(
+                store,
+                workflow_snapshot(current.model_copy(update={"nodes": prepared, "edges": edges})),
+                pid,
+                draft=True,
+            )
             if replay:
                 if prepared == current.nodes and edges == current.edges:
                     return current
@@ -187,6 +195,7 @@ async def put_workflow(pid: str, body: WorkflowSaveRequest, request: Request):
                     expected_revision=body.expected_revision,
                     nodes=prepared,
                     edges=edges,
+                    resource_snapshots=resources.resource_snapshots,
                 )
             except (OSError, ValueError):
                 # The atomic graph replace is the commit point. Metadata or
@@ -267,6 +276,9 @@ async def plan_workflow_run(pid: str, aid: str, body: WorkflowRunRequest, reques
                 scope.node_ids,
                 body.expected_group_revisions,
             )
+            from ..application.workflow_resources import freeze_node_resources
+
+            frozen = await freeze_node_resources(store, frozen, pid, scope.node_ids)
             validate_source_audio(frozen, scope.source_node_id, aid)
             prepared = await prepare_reuse(
                 store, pid, aid, frozen, body.rerun, source_node_id=scope.source_node_id

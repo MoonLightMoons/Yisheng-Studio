@@ -1,11 +1,14 @@
 """Built-in node composition. Modules own contracts and execution entry points."""
 
 from . import (
+    agent_translate,
     asr,
     audio_input,
     audio_output,
     configuration_values,
     group_info,
+    group_text,
+    group_transcript,
     llm_translate,
     model_configuration,
     preprocess,
@@ -31,10 +34,14 @@ def builtin_definitions():
         qwen_asr.definition(),
         qwen_asr_streaming.definition(),
         llm_translate.definition(),
+        agent_translate.definition(),
+        agent_translate.options_definition(),
         text_output.definition(),
         audio_output.definition(),
         source_info.definition(),
         group_info.definition(),
+        group_text.definition(),
+        group_transcript.definition(),
         *preview.definitions(),
         *values.definitions(),
     )

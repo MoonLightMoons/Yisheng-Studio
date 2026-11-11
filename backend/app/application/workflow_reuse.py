@@ -86,7 +86,7 @@ def execution_config(node, inputs, record=None):
     return config
 
 
-def node_fingerprint(node, effective_config, incoming, checkpoints, source_identity):
+def node_fingerprint(node, effective_config, incoming, checkpoints, source_identity, run=None):
     dependencies = []
     for edge in incoming:
         checkpoint = checkpoints.get(edge.source)
@@ -104,8 +104,17 @@ def node_fingerprint(node, effective_config, incoming, checkpoints, source_ident
     dependencies.sort(
         key=lambda item: (item["target_port"], item["source_node_id"], item["source_port"])
     )
+    extra = {}
+    if run is not None:
+        resources = getattr(run.workflow, "resource_snapshots", {})
+        memories = getattr(run, "memory_predecessors", {})
+        if node.id in resources:
+            extra["resource_digest"] = digest(resources[node.id])
+        if node.id in memories:
+            extra["memory_predecessor"] = memories[node.id]
     return digest(
         {
+            **extra,
             "version": "1",
             "node_id": node.id,
             "node_type": node.type,
@@ -227,6 +236,27 @@ async def prepare_reuse(store, project_id, audio_id, snapshot, request, source_n
         WorkflowRunStatus.CANCELLING,
     }:
         reject(plan, "RERUN_SOURCE_ACTIVE", "来源运行尚未结束")
+    from .workflow_memory import validate_memory_predecessors, validate_memory_scope
+
+    try:
+        validate_memory_scope(
+            snapshot, selected_scope.source_node_id, audio_id, source.memory_predecessors
+        )
+        await validate_memory_predecessors(
+            store,
+            project_id,
+            {
+                key: value
+                for key, value in source.memory_predecessors.items()
+                if key in selected_scope.node_ids
+            },
+        )
+    except Exception as error:
+        from ..domain.node_execution import NodeExecutionError
+
+        if isinstance(error, NodeExecutionError):
+            reject(plan, error.code, str(error))
+        reject(plan, "AGENT_MEMORY_PREDECESSOR_INVALID", "原运行前驱记忆缺失或证据已失效")
     source_ids = [node.id for node in snapshot.nodes if NODE_DEFINITIONS[node.type].is_source]
     event = asyncio.Event()
     try:
@@ -300,6 +330,7 @@ async def prepare_reuse(store, project_id, audio_id, snapshot, request, source_n
                         incoming.get(node_id, []),
                         checkpoints,
                         identity,
+                        topology,
                     )
                     outputs[node_id] = result.outputs
                     if fingerprint:
@@ -332,7 +363,7 @@ async def prepare_reuse(store, project_id, audio_id, snapshot, request, source_n
             }
             effective = execution_config(node, inputs)
             fingerprint = node_fingerprint(
-                node, effective, incoming.get(node_id, []), checkpoints, identity
+                node, effective, incoming.get(node_id, []), checkpoints, identity, topology
             )
             if record.node_type != node.type or fingerprint != record.checkpoint["fingerprint"]:
                 reject(

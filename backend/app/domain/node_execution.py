@@ -47,6 +47,7 @@ class NodeResult:
     outputs: dict[str, NodeData] = field(default_factory=dict)
     artifact: object | None = None
     preview: WorkflowPreview | None = None
+    agent_report: dict[str, object] | None = None
 
     def add(self, port: str, value: object, *, type_id: str | None = None) -> None:
         if port in self.outputs:

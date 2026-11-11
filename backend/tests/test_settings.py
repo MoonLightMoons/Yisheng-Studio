@@ -81,6 +81,8 @@ def test_settings_roundtrip_revision_restart_and_runtime(tmp_path):
     initial = client.get("/api/v1/settings").json()
     assert initial["revision"] == 0
     assert set(initial["node_defaults"]) == {
+        "agent_translate",
+        "agent_options",
         "asr_service",
         "asr_model",
         "llm_service",

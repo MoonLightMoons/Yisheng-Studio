@@ -81,6 +81,8 @@ class NodeDefinition:
     validate_inputs: Callable[[NodeExecutionContext], None] | None = None
     validation_input_ports: tuple[str, ...] = ()
     dynamic_inputs: dict[str, object] | None = None
+    freeze_resources: Callable[..., Awaitable[object]] | None = None
+    memory_output_port: str | None = None
 
     @property
     def required_ports(self) -> tuple[str, ...]:

@@ -69,6 +69,12 @@ def workflow_group_references(nodes):
     for node in nodes:
         definition = NODE_DEFINITIONS.get(node.type)
         binding = (definition.presentation or {}).get("resource_input") if definition else None
+        if not binding and definition:
+            result_input = (definition.presentation or {}).get("result_input")
+            if result_input:
+                key = result_input.get("group_key")
+                if key and isinstance(node.config.get(key), str) and node.config[key]:
+                    references.append((node.id, node.config[key]))
         if not binding:
             continue
         key = binding.get("group_key") or (

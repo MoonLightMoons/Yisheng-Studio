@@ -661,3 +661,40 @@ button.topbar-status:disabled { cursor: default; opacity: .6; }
 
 /* Modal background locking belongs to this wrapper; the sidebar owns its own leave-state inertness. */
 .project-media-sidebar-layer { display: contents; }
+
+.node-group-text-input { padding: 4px; min-width: 0; }
+.node-result-members { max-height: 240px; overflow: auto; }
+.node-result-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-result-member small { overflow-wrap: anywhere; }
+.node-result-member { display: grid; gap: 4px; margin: 8px 0; }
+.node-group-text-input select { width: 100%; min-width: 0; }
+.agent-run-report { margin: 8px 0; }
+.agent-run-report pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+
+.agent-run-report summary, .agent-memory-item { overflow-wrap: anywhere; }
+.agent-memory-item { border-bottom: 1px solid var(--border-color, #ddd); padding: 6px 0; }
+.agent-memory-item blockquote { margin: 4px 0; white-space: pre-wrap; }
+
+.node-group-text-input { display: grid; gap: 8px; font-size: 12px; }
+.node-group-text-input .node-config-row.in-node-field { grid-template-columns: max-content minmax(0, 1fr); margin: 0; }
+.node-group-text-input .node-config-label { font-size: 11px; }
+.node-group-text-input select { box-sizing: border-box; padding-right: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-group-text-input .node-result-member select { min-height: 30px; padding: 4px 28px 4px 10px; border-radius: 999px; font-size: 12px; }
+.node-result-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; color: var(--muted); }
+.node-result-summary small { font-size: 11px; }
+.node-group-text-input .node-group-actions { align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 11px; }
+.node-group-text-input .node-result-member { margin: 0 0 10px; gap: 4px; }
+.workflow-run-node > .agent-run-report { grid-column: 1 / -1; }
+.agent-run-report { min-width: 0; max-width: 100%; color: var(--ink); font-size: 12px; line-height: 1.6; }
+.agent-run-report summary { cursor: pointer; font-size: 12px; }
+.agent-run-report dl { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); gap: 6px 12px; min-width: 0; margin: 12px 0 0; }
+.agent-run-report dt { min-width: 0; margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.agent-run-report dd { min-width: 0; max-width: 100%; margin: 0; overflow-wrap: anywhere; }
+.agent-run-report .agent-memory-heading, .agent-run-report .agent-memory-list { grid-column: 1 / -1; }
+.agent-run-report .agent-memory-list { display: grid; gap: 8px; }
+.agent-run-report .agent-memory-item { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.agent-run-report .agent-memory-item p { margin: 4px 0; font-size: 12px; }
+.agent-run-report .agent-memory-item ul { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.agent-run-report .agent-memory-item li { min-width: 0; font-size: 12px; }
+.agent-run-report .agent-memory-item li > span { color: var(--quiet); font-size: 11px; }
+.agent-run-report pre { min-width: 0; max-width: 100%; margin: 0; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

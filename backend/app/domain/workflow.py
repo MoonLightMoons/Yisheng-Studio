@@ -132,6 +132,14 @@ class WorkflowDocument(BaseModel):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     nodes: list[WorkflowNode] = Field(default_factory=list, max_length=MAX_WORKFLOW_NODES)
     edges: list[WorkflowEdge] = Field(default_factory=list, max_length=MAX_WORKFLOW_EDGES)
+    resource_snapshots: dict[str, dict[str, object]] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def serialize_resources(self, handler):
+        data = handler(self)
+        if not self.resource_snapshots:
+            data.pop("resource_snapshots", None)
+        return data
 
     @field_validator("schema_version")
     @classmethod
@@ -155,6 +163,7 @@ class WorkflowSnapshot(BaseModel):
     nodes: list[WorkflowNode] = Field(default_factory=list, max_length=MAX_WORKFLOW_NODES)
     edges: list[WorkflowEdge] = Field(default_factory=list, max_length=MAX_WORKFLOW_EDGES)
     group_snapshots: dict[str, dict[str, object]] = Field(default_factory=dict)
+    resource_snapshots: dict[str, dict[str, object]] = Field(default_factory=dict)
 
     @field_validator("group_snapshots")
     @classmethod
@@ -172,6 +181,8 @@ class WorkflowSnapshot(BaseModel):
         data = handler(self)
         if not self.group_snapshots:
             data.pop("group_snapshots", None)
+        if not self.resource_snapshots:
+            data.pop("resource_snapshots", None)
         return data
 
     @field_validator("schema_version")
@@ -270,11 +281,12 @@ class WorkflowNodeRecord(BaseModel):
     execution_kind: Literal["executed", "reused"] | None = None
     reused_from: WorkflowReusedFrom | None = None
     checkpoint: dict[str, object] | None = None
+    agent_report: dict[str, object] | None = None
 
     @model_serializer(mode="wrap")
     def serialize_record(self, handler):
         data = handler(self)
-        for key in ("execution_kind", "reused_from", "checkpoint"):
+        for key in ("execution_kind", "reused_from", "checkpoint", "agent_report"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -293,6 +305,7 @@ class WorkflowRun(BaseModel):
     audio_id: str
     source_node_id: str | None = None
     batch_id: str | None = None
+    batch_source_sequence: int | None = Field(default=None, ge=1, strict=True)
     batch_item_sequence: int | None = Field(
         default=None, ge=1, le=MAX_BATCH_AUDIO_ITEMS, strict=True
     )
@@ -310,11 +323,21 @@ class WorkflowRun(BaseModel):
     source_identity: dict[str, object] | None = None
     request_id: str | None = None
     request_digest: str | None = None
+    memory_predecessors: dict[str, dict[str, object]] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
     def serialize_run(self, handler):
         data = handler(self)
-        for key in ("rerun", "source_identity", "request_id", "request_digest", "source_node_id"):
+        if not self.memory_predecessors:
+            data.pop("memory_predecessors", None)
+        for key in (
+            "rerun",
+            "source_identity",
+            "request_id",
+            "request_digest",
+            "source_node_id",
+            "batch_source_sequence",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -428,6 +451,7 @@ def workflow_snapshot(document: WorkflowDocument) -> WorkflowSnapshot:
         workflow_revision=document.workflow_revision,
         nodes=document.nodes,
         edges=document.edges,
+        resource_snapshots=document.resource_snapshots,
     )
 
 

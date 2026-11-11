@@ -127,6 +127,11 @@ export function createNodeRegistry(capabilities: Capabilities): NodeRegistry {
           if (field.required) issues.push({ field: field.key, code: 'INVALID_NODE_CONFIG', ...issueText('workflow.requiredField', { p0: field.key }) })
           continue
         }
+        const resultInput = definition.resultInput
+        if (resultInput?.selectionKey === field.key) {
+          if (!Array.isArray(value) || value.some(item => !item || typeof item !== 'object' || !['audio_id', 'run_id', 'node_id', 'port', 'text_sha256'].every(key => typeof item[key] === 'string' && item[key])) || new Set(value.map(item => item.audio_id)).size !== value.length) issues.push({ field: field.key, code: 'INVALID_NODE_CONFIG', ...issueText('workflow.fieldType', { p0: field.key }) })
+          continue
+        }
         const resource = definition.resourceInput
         const collection = resource?.collectionKey === field.key
         if (collection && value !== undefined) {

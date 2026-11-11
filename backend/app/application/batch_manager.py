@@ -139,6 +139,9 @@ class BatchManager:
                 snapshot = freeze_group_snapshots(
                     self.projects, snapshot, pid, needed, expected_group_revisions
                 )
+                from .workflow_resources import freeze_node_resources
+
+                snapshot = await freeze_node_resources(self.projects, snapshot, pid, needed)
                 snapshot = freeze_workflow_connections(
                     self.projects, snapshot, pid, node_ids=needed
                 )
@@ -162,6 +165,7 @@ class BatchManager:
                             )
                         )
                 completed_predecessors = {}
+                completed_predecessor_evidence = {}
             else:
                 if retry.status in ACTIVE_BATCH_STATUSES:
                     raise RuntimeError("BATCH_BUSY")
@@ -185,6 +189,11 @@ class BatchManager:
                     )
                 )
                 validate_frozen_workflow_connections(snapshot, self.projects, pid, node_ids=needed)
+                from copy import deepcopy
+
+                from .workflow_memory import predecessor_memories
+
+                completed_predecessor_evidence = deepcopy(retry.completed_predecessor_evidence)
                 completed_predecessors = {
                     key: list(value) for key, value in retry.completed_predecessors.items()
                 }
@@ -193,6 +202,20 @@ class BatchManager:
                         completed_predecessors.setdefault(item.source_node_id, []).append(
                             item.source_sequence
                         )
+                        previous_run = self.projects.load_workflow_run(
+                            pid, item.audio_id, item.run_id
+                        )
+                        if previous_run.batch_source_sequence is not None and self._continuous(
+                            retry, item
+                        ):
+                            completed_predecessor_evidence.setdefault(item.source_node_id, {})[
+                                str(item.source_sequence)
+                            ] = await predecessor_memories(
+                                self.projects,
+                                previous_run,
+                                item.source_node_id,
+                                item.source_sequence,
+                            )
                 selected_keys = {(node_id, source_seq) for node_id, source_seq, _, _ in selections}
                 for node_id, source_seq, _, old in selections:
                     if not self._continuous(retry, old):
@@ -262,6 +285,7 @@ class BatchManager:
                 counts=item_counts(items),
                 items=items,
                 completed_predecessors=completed_predecessors,
+                completed_predecessor_evidence=completed_predecessor_evidence,
             )
             self.store.save(batch)
             self.active[batch.id] = batch
@@ -433,6 +457,44 @@ class BatchManager:
             batch.status = "running"
             batch.started_at = batch.started_at or now()
             self.store.save(batch)
+            memory_predecessors = {}
+            if self._continuous(batch, item) and item.source_sequence and item.source_sequence > 1:
+                from .workflow_memory import predecessor_memories, validate_memory_predecessors
+
+                previous = next(
+                    (
+                        other
+                        for other in batch.items
+                        if other.source_node_id == item.source_node_id
+                        and other.source_sequence == item.source_sequence - 1
+                    ),
+                    None,
+                )
+                if previous is not None and previous.status == "completed" and previous.run_id:
+                    previous_run = self.projects.load_workflow_run(
+                        batch.project_id, previous.audio_id, previous.run_id
+                    )
+                    memory_predecessors = await predecessor_memories(
+                        self.projects, previous_run, item.source_node_id, previous.source_sequence
+                    )
+                else:
+                    memory_predecessors = batch.completed_predecessor_evidence.get(
+                        item.source_node_id, {}
+                    ).get(str(item.source_sequence - 1), {})
+                    from ..domain.node_registry import NODE_DEFINITIONS
+                    from ..domain.workflow_scope import plan_source_scope
+
+                    memory_scope = plan_source_scope(batch.workflow, item.source_node_id)
+                    has_memory = any(
+                        NODE_DEFINITIONS[n.type].memory_output_port
+                        for n in batch.workflow.nodes
+                        if n.id in memory_scope.node_ids
+                    )
+                    if has_memory and not memory_predecessors:
+                        raise ValueError("AGENT_MEMORY_PREDECESSOR_INVALID")
+                    await validate_memory_predecessors(
+                        self.projects, batch.project_id, memory_predecessors
+                    )
             run = await self.jobs.start_workflow_from_snapshot(
                 batch.project_id,
                 item.audio_id,
@@ -440,6 +502,8 @@ class BatchManager:
                 batch.id,
                 sequence=item.sequence,
                 source_node_id=item.source_node_id,
+                source_sequence=item.source_sequence,
+                memory_predecessors=memory_predecessors,
             )
             task = self.jobs.tasks.get((batch.project_id, item.audio_id))
             item.run_id = run.id

@@ -40,7 +40,11 @@ export interface CapabilityField {
   label: string
   description: string
 }
+export const supportedCapabilityVersions = ['1.18', '1.19', '1.20'] as const
+export function supportsWorkflowFeatures(version?: string | null): boolean { return supportedCapabilityVersions.includes(version as typeof supportedCapabilityVersions[number]) }
 export interface CapabilityNode {
+  resultInput?: { kind: 'group_text'; groupKey: string; selectionKey: string } | null
+  agentReport?: boolean
   dynamicInputs?: { configKey: string; portPrefix: string; typeId: string; minItems: number; maxItems: number; defaultItems: { id: string; value: string }[]; field: CapabilityField } | null
   evaluationKind?: 'configuration' | 'processing'
   canStartWithoutInputs?: boolean
@@ -273,7 +277,15 @@ function node(value: unknown): CapabilityNode {
     if (f.type !== 'string' || typeof f.default !== 'string' || fieldValueErrors(f, f.default).length) fail('workflow.capParameter')
     if (!Array.isArray(entries) || entries.length < dynamicInputs.minItems || entries.length > dynamicInputs.maxItems || new Set(entries.map(slot => slot?.id)).size !== entries.length || entries.some(slot => !slot || typeof slot !== 'object' || Array.isArray(slot) || Object.keys(slot).some(key => !['id', 'value'].includes(key)) || !/^[a-z][a-z0-9_]{0,31}$/.test(slot.id) || !Object.prototype.hasOwnProperty.call(slot, 'value') || fieldValueErrors(f, slot.value).length > 0) || [...inputPorts, ...outputPorts].some(port => port.startsWith(dynamicInputs!.portPrefix))) fail('workflow.capParameter')
   }
+  let resultInput: CapabilityNode['resultInput'] = null
+  if (presentation.result_input != null) {
+    const value = object(presentation.result_input, 'workflow.capPresentation')
+    if (value.kind !== 'group_text' || !safeIdentifier(value.group_key) || !safeIdentifier(value.selection_key) || value.group_key === value.selection_key || !parsedFields.some(field => field.key === value.group_key && field.type === 'string' && field.inputPort === null) || !parsedFields.some(field => field.key === value.selection_key && field.type === 'json' && field.inputPort === null)) fail('workflow.capPresentation')
+    resultInput = { kind: 'group_text', groupKey: String(value.group_key), selectionKey: String(value.selection_key) }
+  }
+  if (presentation.agent_report != null && typeof presentation.agent_report !== 'boolean') fail('workflow.capPresentation')
   return {
+    resultInput, agentReport: presentation.agent_report === true,
     dynamicInputs,
     inlineConnectionInput,
     evaluationKind: item.evaluation_kind as 'configuration' | 'processing',
@@ -326,8 +338,8 @@ export function readCapabilities(value: unknown): Capabilities {
   const root = object(value, 'workflow.capIncomplete')
   if (root.schema_version !== '1.0') fail('workflow.capSchema')
   const workflow = object(root.workflow, 'workflow.capWorkflowMissing')
-  if (!['1.18', '1.19'].includes(String(workflow.schema_version))) fail('workflow.capWorkflowSchema')
-  if (workflow.schema_version === '1.19') {
+  if (!supportsWorkflowFeatures(String(workflow.schema_version))) fail('workflow.capWorkflowSchema')
+  if (workflow.schema_version !== '1.18') {
     const execution = object(workflow.execution, 'workflow.capConstraints')
     if (execution.scope !== 'source_branch' || execution.cross_source_merge !== false || !Array.isArray(execution.target_kinds) || !execution.target_kinds.includes('source') || !execution.target_kinds.includes('canvas')) fail('workflow.capConstraints')
   }

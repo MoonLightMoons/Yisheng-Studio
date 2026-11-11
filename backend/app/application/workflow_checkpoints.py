@@ -260,6 +260,8 @@ async def create_checkpoint(store, run, node, result, fingerprint, cancel_event)
         "artifact": None,
         "preview": None,
     }
+    if result.agent_report is not None:
+        document["agent_report"] = result.agent_report
     for port in sorted(result.outputs):
         codec = codecs[port]
         document["outputs"][port] = {
@@ -315,7 +317,7 @@ async def _read_document(store, run, node, descriptor, cancel_event):
 async def _decode(context, document):
     from ..domain.workflow import WorkflowPreview
 
-    result = NodeResult()
+    result = NodeResult(agent_report=document.get("agent_report"))
     for port, saved in document["outputs"].items():
         codec = _codec(saved["type_id"])
         if saved["codec_id"] != codec.id or saved["codec_version"] != codec.version:

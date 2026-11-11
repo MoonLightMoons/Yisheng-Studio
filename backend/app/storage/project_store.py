@@ -113,6 +113,7 @@ class FileSystemProjectStore:
         expected_revision: int,
         nodes: list[WorkflowNode],
         edges: list[WorkflowEdge],
+        resource_snapshots: dict | None = None,
     ) -> WorkflowDocument:
         revision_path = self._workflow_path(project_id)
         if current.project_id != project_id:
@@ -131,15 +132,18 @@ class FileSystemProjectStore:
             updated_at=current.updated_at,
             nodes=nodes,
             edges=edges,
+            resource_snapshots=resource_snapshots or {},
         )
         if revision_path.exists() and updated.model_dump(
             exclude={"updated_at"}
         ) == current.model_dump(exclude={"updated_at"}):
             return current
 
-        semantic_changed = workflow_semantic_digest(
-            current.nodes, current.edges
-        ) != workflow_semantic_digest(nodes, edges)
+        semantic_changed = (
+            workflow_semantic_digest(current.nodes, current.edges)
+            != workflow_semantic_digest(nodes, edges)
+            or current.resource_snapshots != updated.resource_snapshots
+        )
         updated.revision = current.revision + 1
         updated.workflow_revision = current.workflow_revision + int(
             semantic_changed or current.revision == 0

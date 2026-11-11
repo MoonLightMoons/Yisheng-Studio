@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AgentRunReport from './AgentRunReport.vue'
 import { computed } from 'vue'
 import { hasMessage, locale, message, t } from '../i18n'
 import { resolveArtifactUrl, useWorkflowStore, sourceScopeLabel, frozenSourceGroup, workflowErrorLabel, type WorkflowNodeRun } from '../stores/workflow'
@@ -94,6 +95,7 @@ async function retryOutputs() {
             <article v-for="node in store.run.nodes" :key="node.node_id" class="workflow-run-node">
               <div><strong>{{ node.node_id }}</strong><span class="run-node-status" :class="`is-${node.status}`">{{ statusLabel(node.status, true) }}</span><span v-if="node.execution_kind === 'reused'" class="run-node-status">{{ t('workflow.rerunReused') }}</span></div>
               <p v-if="node.error">{{ workflowErrorLabel(node.error) }}</p>
+              <AgentRunReport v-if="node.agent_report && store.registry?.kind(node.node_type)?.agentReport" :report="node.agent_report" />
               <NodeRunParameters :node="node" />
             </article>
           </div>

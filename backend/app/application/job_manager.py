@@ -86,7 +86,15 @@ class JobManager:
         return self.workflow_runs.get((project_id, audio_id))
 
     async def start_workflow_from_snapshot(
-        self, project_id, audio_id, snapshot, owner, sequence=None, source_node_id=None
+        self,
+        project_id,
+        audio_id,
+        snapshot,
+        owner,
+        sequence=None,
+        source_node_id=None,
+        memory_predecessors=None,
+        source_sequence=None,
     ):
         return await self.start_workflow(
             project_id,
@@ -95,6 +103,8 @@ class JobManager:
             _snapshot=snapshot,
             _owner=owner,
             _sequence=sequence,
+            _memory_predecessors=memory_predecessors,
+            _source_sequence=source_sequence,
             source_node_id=source_node_id,
         )
 
@@ -132,6 +142,8 @@ class JobManager:
         request_id=None,
         source_node_id=None,
         expected_group_revisions=None,
+        _memory_predecessors=None,
+        _source_sequence=None,
     ):
         async with self.store.mutation_lock(project_id):
             async with self._lock(project_id, audio_id):
@@ -205,6 +217,12 @@ class JobManager:
                     snapshot = freeze_group_snapshots(
                         store, snapshot, project_id, scope.node_ids, expected_group_revisions
                     )
+                from .workflow_resources import freeze_node_resources
+
+                if _snapshot is None:
+                    snapshot = await freeze_node_resources(
+                        store, snapshot, project_id, scope.node_ids
+                    )
                 validate_source_audio(snapshot, scope.source_node_id, audio_id)
                 if (
                     source_group_id(snapshot, scope.source_node_id) is not None
@@ -250,6 +268,17 @@ class JobManager:
                     node_ids=set(reuse.plan.execute_node_ids) if reuse else set(scope.node_ids),
                     source_node_id=source_node_id,
                 )
+                from ..domain.node_execution import NodeExecutionError
+                from .workflow_connections import ConnectionSnapshotError
+                from .workflow_memory import validate_memory_scope
+
+                lineage = (
+                    reuse.source.memory_predecessors if reuse else (_memory_predecessors or {})
+                )
+                try:
+                    validate_memory_scope(snapshot, scope.source_node_id, audio_id, lineage)
+                except NodeExecutionError as error:
+                    raise ConnectionSnapshotError(error.code, str(error)) from None
                 queued_mock_delay_ms = self.delay_ms
                 run = WorkflowRun(
                     id=f"wfr_{uuid4().hex}",
@@ -257,6 +286,9 @@ class JobManager:
                     audio_id=audio_id,
                     source_node_id=source_node_id,
                     batch_id=_owner if _snapshot is not None else None,
+                    batch_source_sequence=reuse.source.batch_source_sequence
+                    if reuse
+                    else _source_sequence,
                     batch_item_sequence=reuse.source.batch_item_sequence
                     if reuse
                     else _sequence
@@ -264,6 +296,9 @@ class JobManager:
                     else None,
                     rerun=reuse.metadata(rerun) if reuse else None,
                     source_identity=reuse.source_identity if reuse else None,
+                    memory_predecessors=reuse.source.memory_predecessors
+                    if reuse
+                    else (_memory_predecessors or {}),
                     request_id=request_id,
                     request_digest=request_digest,
                     workflow_revision=document.workflow_revision,
@@ -313,6 +348,7 @@ class JobManager:
                                     available_outputs=reuse.available_outputs,
                                 )
                                 record.checkpoint = descriptor.model_dump(mode="json")
+                                record.agent_report = result.agent_report
                                 record.status = WorkflowNodeStatus.COMPLETED
                                 record.execution_kind = "reused"
                                 record.reused_from = WorkflowReusedFrom(

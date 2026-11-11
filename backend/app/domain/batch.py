@@ -111,12 +111,17 @@ class BatchRecord(BatchDetail):
     request_digest: str
     items: list[BatchItem]
     completed_predecessors: dict[str, list[int]] = Field(default_factory=dict)
+    completed_predecessor_evidence: dict[str, dict[str, dict[str, dict[str, object]]]] = Field(
+        default_factory=dict
+    )
 
     @model_serializer(mode="wrap")
     def serialize_batch(self, handler):
         data = handler(self)
         if not self.completed_predecessors:
             data.pop("completed_predecessors", None)
+        if not self.completed_predecessor_evidence:
+            data.pop("completed_predecessor_evidence", None)
         return data
 
     @field_validator("schema_version")

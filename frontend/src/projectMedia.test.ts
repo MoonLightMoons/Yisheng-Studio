@@ -18,6 +18,7 @@ import { useWorkflowStore, workflowFieldsHeight, workflowNodeHeight } from './st
 import ProjectMediaSidebar from './components/ProjectMediaSidebar.vue'
 import NodeGroupInput from './components/NodeGroupInput.vue'
 import capabilities from './workflow/groupCapabilities.fixture.json'
+import agentCapabilities from './workflow/agentCapabilities.fixture.json'
 import { setLocale } from './i18n'
 
 const g1 = 'grp_' + '1'.repeat(32), g2 = 'grp_' + '2'.repeat(32)
@@ -489,5 +490,71 @@ describe('project asset information cards', () => {
     expect(card.textContent).toContain(`${japanese.names.en} · ja`);expect(card.textContent).toContain('Original filename')
     expect(direct.textContent).toContain('Direct import');expect(direct.textContent).toContain('custom-lang')
     expect(details.open).toBe(true);expect(library.selected.value).toEqual([])
+  })
+})
+
+
+describe('visible rejected group execution', () => {
+  it.each(['canvas', 'source'])('shows a rejected batch request on the canvas from %s execution', async entry => {
+    const graph = structuredClone(capabilities.workflow.default_graph)
+    graph.nodes.find(node => node.type === 'audio_input')!.config = { group_id: g1 } as any
+    const documentValue = { schema_version: '4.0', project_id: 'p1', revision: 1, workflow_revision: 1, updated_at: '2026-11-11', ...graph }
+    const fallback = fetchGroups()
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/capabilities')) return response(capabilities)
+      if (url.endsWith('/settings')) return response(emptySettings())
+      if (url.endsWith('/workflow')) return response(documentValue)
+      if (url.endsWith('/batches') && init?.method === 'POST') return response({ detail: { code: 'GROUP_TEXT_MEMBER_MISSING', message: '缺少明确结果：audio-two' } }, 422)
+      if (url.includes('audio-groups') || url.includes('/audios?')) return fallback(url, init)
+      return response(page([]))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const pinia = createPinia(); setActivePinia(pinia)
+    const host = document.createElement('div'); document.body.append(host)
+    const app = createApp(WorkflowEditor, { projectId: 'p1', audioId: null, audioName: '', audios: [] }).use(pinia); app.mount(host); unmount = () => app.unmount(); await settle()
+    const button = host.querySelector<HTMLButtonElement>(entry === 'canvas' ? '[data-run-workflow]' : '[data-run-source]')!
+    expect(button.disabled).toBe(false); button.click(); await settle()
+    expect(host.querySelector('.node-workflow-alert[role="alert"]')!.textContent).toContain('audio-two')
+    expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith('/batches') && init?.method === 'POST')).toHaveLength(1)
+    expect(useWorkflowStore().dirty).toBe(false)
+  })
+})
+
+
+describe('explicit refresh of frozen group bindings', () => {
+  it('allows saving unchanged graph bindings after a native group background edit', async () => {
+    const graph: any = structuredClone(agentCapabilities.workflow.default_graph)
+    graph.nodes.find((node: any) => node.type === 'audio_input').config = { group_id: g1 }
+    graph.nodes.push({ id: 'corpus', type: 'group_text', config: { group_id: g1, selections: [] }, position: { x: 600, y: 0 } })
+    const documentValue = { schema_version: '4.0', project_id: 'p1', revision: 1, workflow_revision: 1, updated_at: '2026-11-11', ...graph }
+    let currentGroup = group()
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/capabilities')) return response(agentCapabilities)
+      if (url.endsWith('/settings')) return response(emptySettings())
+      if (url.endsWith('/workflow/validate')) return response({ valid: true, errors: [] })
+      if (url.endsWith('/workflow')) return response(init?.method === 'PUT' ? { ...documentValue, revision: 2, workflow_revision: 2 } : documentValue)
+      if (url.endsWith('/result-candidates?type_id=transcript&limit=20&offset=0&member_limit=20&member_offset=0')) return response({ group_id: g1, group_revision: currentGroup.revision, audio_ids: ['a1', 'a2'], total_members: 2, members: [] })
+      if (url.endsWith('/audio-groups/' + g1) && init?.method === 'PUT') { currentGroup = { ...currentGroup, ...JSON.parse(String(init.body)), revision: 2 }; return response(currentGroup) }
+      if (url.endsWith('/audio-groups/' + g1)) return response(currentGroup)
+      if (url.includes('/audio-groups?')) return response(page([{ ...currentGroup, audio_count: 2 }]))
+      return response(page([]))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const pinia = createPinia(); setActivePinia(pinia)
+    const host = document.createElement('div'); document.body.append(host)
+    const app = createApp(WorkflowEditor, { projectId: 'p1', audioId: null, audioName: '', audios: [] }).use(pinia); app.mount(host); unmount = () => app.unmount(); await settle()
+    const store = useWorkflowStore(); const before = JSON.stringify(store.draft)
+    host.querySelector<HTMLButtonElement>('[data-project-media-open]')!.click(); await settle()
+    host.querySelector<HTMLButtonElement>('[data-media-groups]')!.click(); await nextTick()
+    host.querySelector<HTMLButtonElement>(`[data-media-group="${g1}"]`)!.click(); await settle()
+    const background = host.querySelector<HTMLTextAreaElement>('[data-group-background]')!; background.value = 'Updated background'; background.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
+    host.querySelector<HTMLButtonElement>('[data-group-save]')!.click(); await settle()
+    expect(currentGroup.revision).toBe(2); expect(store.dirty).toBe(false); expect(JSON.stringify(store.draft)).toBe(before)
+    expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith('/workflow') && init?.method === 'PUT')).toHaveLength(0)
+    const save = [...host.querySelectorAll<HTMLButtonElement>('.workflow-toolbar button')].find(button => button.textContent === '校验并保存') || [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '校验并保存')!
+    expect(save.disabled).toBe(false); save.click(); await settle()
+    const writes = fetcher.mock.calls.filter(([url, init]) => url.endsWith('/workflow') && init?.method === 'PUT')
+    expect(writes).toHaveLength(1); expect(JSON.parse(String(writes[0]![1]!.body))).toEqual({ expected_revision: 1, nodes: graph.nodes, edges: graph.edges })
+    expect(store.dirty).toBe(false)
   })
 })

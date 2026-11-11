@@ -32,9 +32,39 @@ def _is_text_artifact(value: object) -> bool:
 
 
 def register_builtin_types(register_type, register_port):
+    from ..domain.agent_translation import AgentMemory, AgentOptions
     from ..domain.checkpoint import CheckpointCodec
     from ..domain.configuration import ConnectionBinding, ModelBinding
+    from ..domain.group_corpus import GroupCorpus
     from .configuration_values import register_configuration_types
+
+    for type_id, packet_type in (
+        ("agent_options", AgentOptions),
+        ("agent_memory", AgentMemory),
+        ("group_corpus", GroupCorpus),
+    ):
+
+        async def encode(value, context, cls=packet_type):
+            return cls.model_validate(value).model_dump(mode="json")
+
+        async def decode(payload, context, cls=packet_type):
+            value = cls.model_validate(payload)
+            return value if cls is AgentOptions else value.model_dump(mode="json")
+
+        def valid(value, cls=packet_type):
+            try:
+                cls.model_validate(value)
+                return True
+            except ValueError:
+                return False
+
+        register_type(
+            type_id,
+            label=type_id,
+            validator=valid,
+            checkpoint_codec=CheckpointCodec(type_id, "1", encode, decode),
+        )
+        register_port(type_id, type_id=type_id)
 
     def binding_codec(family, kind):
         async def encode(value, context):
@@ -103,6 +133,7 @@ def register_builtin_types(register_type, register_port):
         validator=lambda value: isinstance(value, str),
         checkpoint_codec=SCALAR_CODEC,
     )
+    register_port("report", type_id="string", label="检查报告")
     register_type(
         "number",
         label="数字",

@@ -7,6 +7,7 @@ from pydantic import Field
 
 from ..domain.audio_group import AudioGroup, AudioGroupMode, AudioGroupValues
 from ..domain.limits import MAX_BATCH_AUDIO_ITEMS
+from ..domain.node_execution import NodeExecutionError
 from ..domain.schema import SchemaVersionError
 from ..storage.audio_group_store import (
     AudioGroupAudioNotFound,
@@ -17,6 +18,39 @@ from ..storage.audio_group_store import (
 from ..storage.project_store import ProjectNotFound
 
 router = APIRouter(prefix="/api/v1")
+
+
+@router.get("/projects/{pid}/audio-groups/{gid}/result-candidates")
+async def group_result_candidates(
+    pid: str,
+    gid: str,
+    request: Request,
+    type_id: str = Query("transcript"),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    member_limit: int = Query(20, ge=1, le=50),
+    member_offset: int = Query(0, ge=0),
+):
+    from ..application.workflow_resources import result_candidates
+
+    groups = _store(request, pid)
+    if type_id != "transcript":
+        raise HTTPException(422, detail=_error("RESULT_TYPE_UNSUPPORTED", "不支持此结果类型"))
+    try:
+        group = groups.load(pid, gid)
+        return await result_candidates(
+            groups.projects,
+            pid,
+            group,
+            limit=limit,
+            offset=offset,
+            member_limit=member_limit,
+            member_offset=member_offset,
+        )
+    except NodeExecutionError as error:
+        raise HTTPException(422, detail=_error(error.code, str(error))) from None
+    except (OSError, ValueError) as error:
+        _raise_error(error)
 
 
 class AudioGroupUpdate(AudioGroupValues):
