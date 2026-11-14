@@ -2050,38 +2050,8 @@
         "removable": true,
         "presentation": null,
         "config": {
-          "kind": "object",
-          "fields": [
-            {
-              "key": "order",
-              "type": "select",
-              "required": false,
-              "nullable": false,
-              "default": "first_second",
-              "creation_default": null,
-              "minimum": null,
-              "maximum": null,
-              "min_length": null,
-              "max_length": null,
-              "pattern": null,
-              "description": "字幕顺序",
-              "validator": null,
-              "suggestion_source": null,
-              "input_port": null,
-              "input_type_id": null,
-              "widget": null,
-              "options": [
-                {
-                  "value": "first_second",
-                  "label": "第一路在上"
-                },
-                {
-                  "value": "second_first",
-                  "label": "第二路在上"
-                }
-              ]
-            }
-          ]
+          "kind": "none",
+          "fields": []
         }
       },
       {

@@ -2,23 +2,21 @@
 
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from ..domain.node_categories import OUTPUT
-from ..domain.node_contracts import NodeDefinition, fields_from_model
+from ..domain.node_contracts import NodeDefinition
 from ..domain.node_execution import NodeResult
 from ..domain.subtitle_composition import (
     SubtitleComposition,
     SubtitleCompositionData,
     SubtitleCompositionDocument,
-    SubtitleOrder,
     project_composition,
 )
 
 
 class SubtitleCombineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    order: SubtitleOrder = Field(default="first_second", description="字幕顺序")
 
 
 def normalize(config):
@@ -29,9 +27,9 @@ async def execute(context):
     from ..application.workflow_asr import _write_bytes
     from ..domain.workflow import WorkflowArtifact
 
-    config = SubtitleCombineConfig.model_validate(context.node.config)
+    normalize(context.node.config)
     composition = SubtitleComposition(
-        order=config.order,
+        order="first_second",
         first=context.input("first_text").value.transcript.model_copy(deep=True),
         second=context.input("second_text").value.transcript.model_copy(deep=True),
     )
@@ -72,19 +70,9 @@ def definition():
         required_input_ports=("first_text", "second_text"),
         output_ports=("subtitle_composition",),
         terminal=False,
-        config_kind="object",
-        fields=fields_from_model(
-            SubtitleCombineConfig,
-            widgets={
-                "order": (
-                    "select",
-                    [
-                        {"value": "first_second", "label": "第一路在上"},
-                        {"value": "second_first", "label": "第二路在上"},
-                    ],
-                )
-            },
-        ),
+        config_kind="none",
+        fields=(),
+        execution_version="2",
         normalize_config=normalize,
         validate_config=normalize,
         execute=execute,

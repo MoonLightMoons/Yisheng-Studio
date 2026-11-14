@@ -27,10 +27,11 @@ describe('subtitle composition capability contract', () => {
     expect(supportsWorkflowFeatures('1.22')).toBe(true)
     expect(supportsWorkflowFeatures('1.23')).toBe(false)
     expect(r.kind('subtitle_combine')).toMatchObject({ inputPorts: ['first_text', 'second_text'], requiredInputPorts: ['first_text', 'second_text'], outputPorts: ['subtitle_composition'], evaluationKind: 'processing' })
-    expect(r.createDefaultConfig('subtitle_combine')).toEqual({ order: 'first_second' })
-    expect(r.validateConfig('subtitle_combine', { order: 'second_first' })).toEqual([])
-    expect(r.validateConfig('subtitle_combine', { order: 'original_translation' })).not.toEqual([])
-    expect(r.validateConfig('subtitle_combine', { order: 'first_second', separator: '/' })).not.toEqual([])
+    expect(r.createDefaultConfig('subtitle_combine')).toEqual({})
+    expect(r.kind('subtitle_combine')?.fields).toEqual([])
+    expect(r.validateConfig('subtitle_combine', {})).toEqual([])
+    expect(r.validateConfig('subtitle_combine', { order: 'first_second' })).not.toEqual([])
+    expect(r.validateConfig('subtitle_combine', { separator: '/' })).not.toEqual([])
     for (const port of ['first_text', 'second_text']) expect(r.portsCompatible('transcript', port)).toBe(true)
     expect(r.capabilities.dataTypes.find(type => type.id === 'subtitle_composition')?.parentTypeId).toBe('transcript')
     expect(r.portsCompatible('subtitle_composition', 'transcript')).toBe(true)
@@ -40,10 +41,9 @@ describe('subtitle composition capability contract', () => {
     expect(workflowNodeFieldsY('subtitle_combine', r)).toBeGreaterThan(workflowPortY('subtitle_combine', 'second_text', 'input', r)!)
   })
 
-  it('round trips the display order and both input edges through portable JSON and clipboard without changing the original', () => {
+  it('round trips empty config and both input edges through portable JSON and clipboard without changing the original', () => {
     const r = registry()
     const nodes = ['asr', 'asr', 'subtitle_combine', 'text_output'].map((type, index) => ({ id: `node_${index}`, type, config: r.createDefaultConfig(type), position: { x: index * 400, y: 100 } }))
-    nodes[2]!.config.order = 'second_first'
     const graph: WorkflowDocumentInput = { nodes, edges: [
       { id: 'first', source: 'node_0', source_port: 'transcript', target: 'node_2', target_port: 'first_text' },
       { id: 'second', source: 'node_1', source_port: 'transcript', target: 'node_2', target_port: 'second_text' },
@@ -54,17 +54,23 @@ describe('subtitle composition capability contract', () => {
     expect(JSON.parse(text).schema_version).toBe('4.0')
     expect(parseWorkflowFile(text, r)).toEqual(graph)
     const pasted = preparePaste(copySelection(graph, nodes.map(node => node.id), r), graph, r)
-    expect(pasted.nodes.find(node => node.type === 'subtitle_combine')?.config).toEqual({ order: 'second_first' })
+    expect(pasted.nodes.find(node => node.type === 'subtitle_combine')?.config).toEqual({})
     expect(pasted.edges.map(edge => [edge.source_port, edge.target_port])).toEqual(graph.edges.map(edge => [edge.source_port, edge.target_port]))
     expect(pasted.nodes.every(node => !nodes.some(original => original.id === node.id))).toBe(true)
     expect(graph).toEqual(before)
+    const swapped = structuredClone(graph)
+    swapped.edges[0]!.source = 'node_1'
+    swapped.edges[1]!.source = 'node_0'
+    const imported = parseWorkflowFile(serializeWorkflow(swapped, r), r)
+    expect(imported.nodes[2]!.config).toEqual({})
+    expect(imported.edges.filter(edge => edge.target === 'node_2').map(edge => [edge.target_port, edge.source])).toEqual([['first_text', 'node_1'], ['second_text', 'node_0']])
   })
 
   it('keeps future node names and transcript subtypes compatible through the same registry', () => {
     const value = structuredClone(catalog)
     value.workflow.nodes.find(node => node.type === 'subtitle_combine')!.type = 'future_composer'
     const r = createNodeRegistry(readCapabilities(value))
-    expect(r.createDefaultConfig('future_composer')).toEqual({ order: 'first_second' })
+    expect(r.createDefaultConfig('future_composer')).toEqual({})
     expect(r.portsCompatible('subtitle_composition', 'transcript')).toBe(true)
     expect(workflowErrorLabel({ code: 'FUTURE_SUBTITLE_ERROR', message: 'extension error' })).toBe('extension error')
   })
@@ -106,29 +112,26 @@ function setup() {
 }
 
 describe('catalog-driven subtitle combine editor', () => {
-  it('edits and localizes order, reverse-connects each input and reuses text preview and rerun UI', async () => {
+  it('uses port wiring for order, reverse-connects each input and reuses text preview and rerun UI', async () => {
     const { store, fetcher, saves } = setup(); await settle()
     store.removeNode('output')
     const add = (type: string) => { store.addNode(type); return store.selectedNodeId! }
     const first = add('asr'), second = add('asr'), combine = add('subtitle_combine'), preview = add('text_preview'), output = add('text_output')
     await settle()
     const view = root!.querySelector(`[data-node-id="${combine}"]`)!
-    const order = view.querySelector<HTMLSelectElement>('[data-field=order]')!
-    expect(order.value).toBe('first_second')
+    expect(view.querySelector('[data-field=order]')).toBeNull()
+    expect(view.querySelector('.node-config-fields')).toBeNull()
     expect(view.querySelectorAll('[data-port-direction=input]')).toHaveLength(2)
     expect(view.textContent).toContain('第一路字幕')
     expect(view.textContent).toContain('第二路字幕')
     expect(view.textContent).toContain('组合字幕')
-    order.value = 'second_first'; order.dispatchEvent(new Event('change', { bubbles: true })); await settle()
     setLocale('en'); await settle()
     expect(view.textContent).toContain('Subtitle combine')
-    expect(view.textContent).toContain('Display order')
+    expect(view.textContent).not.toContain('Display order')
     expect(view.textContent).toContain('First subtitles')
     expect(view.textContent).toContain('Second subtitles')
     expect(view.textContent).toContain('Combined subtitles')
     expect(view.textContent).not.toContain('第一路字幕')
-    expect(order.options[1]!.textContent).toBe('Second above first')
-    expect(order.value).toBe('second_first')
     const connect = vi.spyOn(store, 'connect')
     for (const [port, upstream] of [['first_text', first], ['second_text', second]]) {
       view.querySelector(`[data-port-id="${port}"]`)!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
@@ -136,11 +139,18 @@ describe('catalog-driven subtitle combine editor', () => {
       expect(connect).toHaveBeenLastCalledWith(upstream, combine, 'transcript', port)
     }
     expect(store.draft.edges.filter(edge => edge.target === combine).map(edge => edge.target_port)).toEqual(['first_text', 'second_text'])
+    // Changing which upstream enters each socket is the only display-order operation.
+    for (const [port, upstream] of [['first_text', second], ['second_text', first]]) {
+      view.querySelector(`[data-port-id="${port}"]`)!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      root!.querySelector(`[data-node-id="${upstream}"] [data-port-direction=output]`)!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }))
+    }
+    expect(store.draft.edges.filter(edge => edge.target === combine).map(edge => [edge.target_port, edge.source])).toEqual([['first_text', second], ['second_text', first]])
     for (const id of [first, second]) expect(store.connect('input', id, 'audio', 'audio')).toBe(true)
     for (const id of [preview, output]) expect(store.connect(combine, id, 'subtitle_composition', 'transcript')).toBe(true)
     await store.save(); await store.startRun(); await settle()
     expect(store.run, store.error + JSON.stringify(store.validationIssues)).not.toBeNull()
-    expect((saves[0] as WorkflowDocumentInput).nodes.find(node => node.id === combine)?.config).toEqual({ order: 'second_first' })
+    expect((saves[0] as WorkflowDocumentInput).nodes.find(node => node.id === combine)?.config).toEqual({})
+    expect((saves[0] as WorkflowDocumentInput).edges.filter(edge => edge.target === combine).map(edge => [edge.target_port, edge.source])).toEqual([['first_text', second], ['second_text', first]])
     const previewView = root!.querySelector(`[data-node-id="${preview}"] .node-preview`)!
     expect(previewView.querySelector('pre')?.textContent).toBe(bilingual)
     expect(previewView.querySelector('script, img')).toBeNull()

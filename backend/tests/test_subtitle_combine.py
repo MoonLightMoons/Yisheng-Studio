@@ -208,7 +208,7 @@ async def test_real_checkpoint_copies_both_sources_and_survives_source_deletion(
     source, target = new_run(), new_run()
     first, second = sources()
     first.project_id = second.project_id = source.project_id
-    node = WorkflowNode(id="combine", type="subtitle_combine", config={"order": "second_first"})
+    node = WorkflowNode(id="combine", type="subtitle_combine", config={})
     context = NodeExecutionContext(
         store,
         source,
@@ -232,7 +232,7 @@ async def test_real_checkpoint_copies_both_sources_and_survives_source_deletion(
     )
     shutil.rmtree(store.workflow_run_dir(source.project_id, source.audio_id, source.id))
     assert value.document().validated_bytes() == value.path.read_bytes()
-    assert _render_text(value.transcript, "txt") == "Français\nEnglish\nAutre\nOther\n"
+    assert _render_text(value.transcript, "txt") == "English\nFrançais\nOther\nAutre\n"
     assert value.composition.first.segments[0].source_text == "原文"
 
 
@@ -300,7 +300,7 @@ async def save_combination(client, pid, document, *, after_translation=False):
 
 
 @pytest.mark.asyncio
-async def test_export_rerun_reuses_composition_and_order_change_invalidates(tmp_path, translator):
+async def test_export_rerun_reuses_composition_and_input_swap_invalidates(tmp_path, translator):
     app = create_app(tmp_path)
     app.state.jobs.delay_ms = 0
     calls = []
@@ -329,9 +329,11 @@ async def test_export_rerun_reuses_composition_and_order_change_invalidates(tmp_
             assert artifact_bytes(app.state.store, source, "output") == artifact_bytes(
                 app.state.store, result, "output"
             )
-            for node in document["nodes"]:
-                if node["id"] == "combine":
-                    node["config"]["order"] = "second_first"
+            for edge in document["edges"]:
+                if edge["target"] == "combine":
+                    edge["target_port"] = (
+                        "second_text" if edge["target_port"] == "first_text" else "first_text"
+                    )
             response = await client.put(
                 f"/api/v1/projects/{pid}/workflow",
                 json={
@@ -658,3 +660,31 @@ def test_v1_lrc_internal_newline_bytes_are_unchanged():
     assert _render_text(first, "lrc").encode() == (
         b"[00:01.00]English\ncontinued\n\nlast\n[00:03.00]Other\n"
     )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"order": "first_second"}, {"order": "second_first"}, {"unknown": True}, None, [], False],
+)
+def test_combine_accepts_only_empty_config_and_publishes_no_fields(config):
+    definition = NODE_DEFINITIONS["subtitle_combine"]
+    assert definition.fields == ()
+    assert definition.config_kind == "none"
+    assert definition.execution_version == "2"
+    assert definition.normalize_config({}) == {}
+    with pytest.raises(ValueError):
+        definition.normalize_config(config)
+
+
+@pytest.mark.asyncio
+async def test_legacy_second_first_document_still_decodes_without_rewriting(tmp_path):
+    document = compose("second_first")
+    path = tmp_path / "legacy-subtitle-composition.json"
+    original = document.validated_bytes()
+    path.write_bytes(original)
+    context = SimpleNamespace(run=SimpleNamespace(project_id="project"), file=lambda key: path)
+    value = await SUBTITLE_COMPOSITION_CODEC.decode({"file": "file_0.json"}, context)
+    assert value.composition.order == "second_first"
+    assert value.document() == document
+    assert _render_text(value.transcript, "txt") == "Français\nEnglish\nAutre\nOther\n"
+    assert value.document().validated_bytes() == path.read_bytes() == original

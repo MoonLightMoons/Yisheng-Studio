@@ -21,7 +21,7 @@
     {"id":"translation_preview","type":"text_preview","config":{},"position":{"x":2470,"y":600},"size":{"width":370,"height":280}},
     {"id":"translated_srt","type":"text_output","config":{"format":"srt","filename_stem":"translated","naming_mode":"prefix_sequence"},"position":{"x":2960,"y":600},"size":{"width":370,"height":250}},
     {"id":"translated_txt","type":"text_output","config":{"format":"txt","filename_stem":"translated","naming_mode":"prefix_sequence"},"position":{"x":2960,"y":960},"size":{"width":370,"height":250}},
-    {"id":"bilingual","type":"subtitle_combine","config":{"order":"first_second"},"position":{"x":2470,"y":1370},"size":{"width":380,"height":220}},
+    {"id":"bilingual","type":"subtitle_combine","config":{},"position":{"x":2470,"y":1370},"size":{"width":380,"height":132}},
     {"id":"bilingual_preview","type":"text_preview","config":{},"position":{"x":2960,"y":1370},"size":{"width":370,"height":280}},
     {"id":"bilingual_srt","type":"text_output","config":{"format":"srt","filename_stem":"bilingual","naming_mode":"prefix_sequence"},"position":{"x":3460,"y":1370},"size":{"width":370,"height":250}}
   ],
