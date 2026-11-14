@@ -228,7 +228,7 @@ def _normalized_source(value: str) -> str:
 
 
 def _render_text(transcript: Transcript, format_name: str) -> str:
-    from ..domain.current_text import read_current_text
+    from ..domain.current_text import CURRENT_TEXT_KEY, read_current_text
 
     items, _language = read_current_text(transcript)
     segments = []
@@ -244,7 +244,9 @@ def _render_text(transcript: Transcript, format_name: str) -> str:
     if format_name == "vtt":
         return render_vtt(segments, bilingual=False)
     if format_name == "lrc":
-        return render_lrc(segments)
+        marker = transcript.metadata.get(CURRENT_TEXT_KEY, {})
+        timestamp_lines = marker.get("version") == "2" and marker.get("view") == "lines"
+        return render_lrc(segments, timestamp_lines=timestamp_lines)
     raise ValueError("unsupported text format")
 
 

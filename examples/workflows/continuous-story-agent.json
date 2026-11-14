@@ -20,7 +20,10 @@
     {"id":"agent","type":"agent_translate","config":{"context":""},"position":{"x":1940,"y":600},"size":{"width":400,"height":350}},
     {"id":"translation_preview","type":"text_preview","config":{},"position":{"x":2470,"y":600},"size":{"width":370,"height":280}},
     {"id":"translated_srt","type":"text_output","config":{"format":"srt","filename_stem":"translated","naming_mode":"prefix_sequence"},"position":{"x":2960,"y":600},"size":{"width":370,"height":250}},
-    {"id":"translated_txt","type":"text_output","config":{"format":"txt","filename_stem":"translated","naming_mode":"prefix_sequence"},"position":{"x":2960,"y":960},"size":{"width":370,"height":250}}
+    {"id":"translated_txt","type":"text_output","config":{"format":"txt","filename_stem":"translated","naming_mode":"prefix_sequence"},"position":{"x":2960,"y":960},"size":{"width":370,"height":250}},
+    {"id":"bilingual","type":"subtitle_combine","config":{"order":"first_second"},"position":{"x":2470,"y":1370},"size":{"width":380,"height":220}},
+    {"id":"bilingual_preview","type":"text_preview","config":{},"position":{"x":2960,"y":1370},"size":{"width":370,"height":280}},
+    {"id":"bilingual_srt","type":"text_output","config":{"format":"srt","filename_stem":"bilingual","naming_mode":"prefix_sequence"},"position":{"x":3460,"y":1370},"size":{"width":370,"height":250}}
   ],
   "edges": [
     {"id":"e01","source":"audio","source_port":"audio","target":"recognize","target_port":"audio"},
@@ -40,6 +43,10 @@
     {"id":"e15","source":"knowledge","source_port":"group_knowledge","target":"agent","target_port":"group_knowledge"},
     {"id":"e16","source":"agent","source_port":"transcript","target":"translation_preview","target_port":"transcript"},
     {"id":"e17","source":"agent","source_port":"transcript","target":"translated_srt","target_port":"transcript"},
-    {"id":"e18","source":"agent","source_port":"transcript","target":"translated_txt","target_port":"transcript"}
+    {"id":"e18","source":"agent","source_port":"transcript","target":"translated_txt","target_port":"transcript"},
+    {"id":"e19","source":"recognize","source_port":"transcript","target":"bilingual","target_port":"first_text"},
+    {"id":"e20","source":"agent","source_port":"transcript","target":"bilingual","target_port":"second_text"},
+    {"id":"e21","source":"bilingual","source_port":"subtitle_composition","target":"bilingual_preview","target_port":"transcript"},
+    {"id":"e22","source":"bilingual","source_port":"subtitle_composition","target":"bilingual_srt","target_port":"transcript"}
   ]
 }

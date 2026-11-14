@@ -102,3 +102,43 @@ SCALAR_CODEC = CheckpointCodec("scalar", "1", encode_scalar, decode_scalar)
 AUDIO_CODEC = CheckpointCodec("local_audio", "1", encode_audio, decode_audio)
 TRANSCRIPT_CODEC = CheckpointCodec("transcript", "1", encode_transcript, decode_transcript)
 TEXT_CODEC = CheckpointCodec("text_artifact", "1", encode_text, decode_text)
+
+
+def _read_composition_document(path, project_id):
+    from ..domain.subtitle_composition import (
+        MAX_SUBTITLE_JSON_BYTES,
+        SubtitleCompositionDocument,
+    )
+
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_SUBTITLE_JSON_BYTES + 1)
+    if len(raw) > MAX_SUBTITLE_JSON_BYTES:
+        raise CheckpointUnavailable("SUBTITLE_TEXT_LIMIT_EXCEEDED", "字幕组合数据超出大小限制")
+    document = SubtitleCompositionDocument.model_validate_json(raw)
+    document.validated_bytes(project_id=project_id)
+    _safe_metadata(document.model_dump(mode="json"))
+    return document
+
+
+async def encode_subtitle_composition(value, context):
+    document = value.document()
+    document.validated_bytes(project_id=context.run.project_id)
+    saved = _read_composition_document(value.path, context.run.project_id)
+    if saved != document:
+        raise CheckpointUnavailable("CURRENT_TEXT_INVALID", "字幕组合文件与当前结果不一致")
+    return {"file": await context.add_file(value.path)}
+
+
+async def decode_subtitle_composition(payload, context):
+    from ..domain.subtitle_composition import SubtitleCompositionData
+
+    if not isinstance(payload, dict) or set(payload) != {"file"}:
+        raise CheckpointUnavailable()
+    path = context.file(payload["file"])
+    document = _read_composition_document(path, context.run.project_id)
+    return SubtitleCompositionData(path, document.transcript, document.composition)
+
+
+SUBTITLE_COMPOSITION_CODEC = CheckpointCodec(
+    "subtitle_composition", "1", encode_subtitle_composition, decode_subtitle_composition
+)

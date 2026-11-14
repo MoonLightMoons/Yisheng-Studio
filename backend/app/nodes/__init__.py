@@ -17,6 +17,7 @@ from . import (
     qwen_asr,
     qwen_asr_streaming,
     source_info,
+    subtitle_combine,
     text_output,
     values,
 )
@@ -37,6 +38,7 @@ def builtin_definitions():
         llm_translate.definition(),
         agent_translate.definition(),
         agent_translate.options_definition(),
+        subtitle_combine.definition(),
         text_output.definition(),
         audio_output.definition(),
         source_info.definition(),

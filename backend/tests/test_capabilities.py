@@ -28,7 +28,7 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
     body = response.json()
     assert set(body) == {"schema_version", "workflow", "asr", "export", "languages"}
     assert body["schema_version"] == "1.0"
-    assert body["workflow"]["schema_version"] == "1.21"
+    assert body["workflow"]["schema_version"] == "1.22"
     assert [
         port for port in body["workflow"]["ports"] if port["id"] in {"audio", "transcript", "text"}
     ] == [
@@ -80,6 +80,7 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
         "agent_options",
         "preprocess",
         "asr",
+        "subtitle_combine",
         "text_output",
         "audio_output",
         "audio_preview",
@@ -126,7 +127,7 @@ async def test_capabilities_publish_registered_nodes_and_no_discovery_runtime(tm
         "translation": {"llm_translate", "translation_options", "agent_translate"},
         "llm": {"llm_service", "llm_model"},
         "preview": {"audio_preview", "text_preview"},
-        "output": {"audio_output", "text_output"},
+        "output": {"audio_output", "text_output", "subtitle_combine"},
         "parameters": {
             "agent_options",
             "string_value",

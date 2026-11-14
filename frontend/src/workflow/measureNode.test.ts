@@ -12,6 +12,20 @@ function fixture() {
 afterEach(() => { group?.remove(); vi.restoreAllMocks() })
 
 describe('node intrinsic content measurement', () => {
+  it('keeps long multiline subtitle results out of node minimum dimensions', () => {
+    fixture()
+    const preview = group.querySelector('pre')!
+    const short = measureNodeContent(group, { ...fallback, preview: 190 })
+    preview.textContent = '日本語の字幕\nEnglish subtitles\n<script>inert text</script>\n'.repeat(5000)
+    const append = document.body.append.bind(document.body)
+    vi.spyOn(document.body, 'append').mockImplementation((...elements) => {
+      expect((elements[0] as HTMLElement).querySelector('pre')?.textContent).toBe('')
+      append(...elements)
+    })
+    expect(measureNodeContent(group, { ...fallback, preview: 190 })).toEqual(short)
+    expect(preview.textContent).toContain('日本語の字幕\nEnglish subtitles')
+  })
+
   it('accounts for every port label and places content below all port rows', () => {
     fixture()
     const label = document.createElementNS('http://www.w3.org/2000/svg', 'text')

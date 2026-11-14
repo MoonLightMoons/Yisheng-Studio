@@ -4,7 +4,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from ..domain import Segment
 
 
-def render_lrc(segments: list[Segment]) -> str:
+def render_lrc(segments: list[Segment], *, timestamp_lines: bool = False) -> str:
     rows = []
     for s in segments:
         if (
@@ -25,5 +25,6 @@ def render_lrc(segments: list[Segment]) -> str:
             raise ValueError("timestamp must be finite")
         mm, cc = divmod(centi, 6000)
         ss, xx = divmod(cc, 100)
-        rows.append(f"[{mm:02d}:{ss:02d}.{xx:02d}]{s.translated_text}")
+        texts = s.translated_text.split("\n") if timestamp_lines else [s.translated_text]
+        rows.extend(f"[{mm:02d}:{ss:02d}.{xx:02d}]{text}" for text in texts)
     return "\n".join(rows) + ("\n" if rows else "")

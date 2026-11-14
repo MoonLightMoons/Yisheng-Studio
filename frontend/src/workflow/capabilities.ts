@@ -40,7 +40,7 @@ export interface CapabilityField {
   label: string
   description: string
 }
-export const supportedCapabilityVersions = ['1.18', '1.19', '1.20', '1.21'] as const
+export const supportedCapabilityVersions = ['1.18', '1.19', '1.20', '1.21', '1.22'] as const
 export function supportsWorkflowFeatures(version?: string | null): boolean { return supportedCapabilityVersions.includes(version as typeof supportedCapabilityVersions[number]) }
 export interface CapabilityNode {
   memoryInput?: { groupKey: string; branchKey: string; versionKey: string } | null

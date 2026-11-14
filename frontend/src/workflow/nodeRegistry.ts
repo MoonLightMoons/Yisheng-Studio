@@ -51,7 +51,7 @@ export function createNodeRegistry(capabilities: Capabilities): NodeRegistry {
       get description() { return present(`workflow.description_${entry.configKind}_${field.key}`, field.description) },
       options: field.options.map((option) => ({
         ...option,
-        get label() { return present(`workflow.option_${entry.configKind}_${field.key}_${option.value}`, option.label) },
+        get label() { return present(`workflow.option_${entry.type}_${field.key}_${option.value}`, present(`workflow.option_${entry.configKind}_${field.key}_${option.value}`, option.label)) },
       })),
     })),
     positionX: entry.positionX ?? 96 + index * 190,

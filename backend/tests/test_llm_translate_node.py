@@ -536,8 +536,8 @@ async def test_translation_cancel_cleans_up_and_publishes_no_partial_result(tmp_
 
 
 def test_only_affected_text_renderers_change_execution_version():
-    assert NODE_DEFINITIONS["text_output"].execution_version == "2"
-    assert NODE_DEFINITIONS["text_preview"].execution_version == "2"
+    assert NODE_DEFINITIONS["text_output"].execution_version == "3"
+    assert NODE_DEFINITIONS["text_preview"].execution_version == "3"
     assert NODE_DEFINITIONS["audio_preview"].execution_version == "1"
     assert NODE_DEFINITIONS["asr"].execution_version == "3"
     with pytest.raises(ValueError, match="validate_execution_config"):

@@ -3,7 +3,13 @@
 import math
 
 from ..domain.node_constants import AUDIO_PORT, TEXT_PORT, TRANSCRIPT_PORT
-from .checkpoint_codecs import AUDIO_CODEC, SCALAR_CODEC, TEXT_CODEC, TRANSCRIPT_CODEC
+from .checkpoint_codecs import (
+    AUDIO_CODEC,
+    SCALAR_CODEC,
+    SUBTITLE_COMPOSITION_CODEC,
+    TEXT_CODEC,
+    TRANSCRIPT_CODEC,
+)
 
 
 def _is_audio_data(value: object) -> bool:
@@ -144,6 +150,18 @@ def register_builtin_types(register_type, register_port):
         validator=_is_transcript_data,
         checkpoint_codec=TRANSCRIPT_CODEC,
     )
+    from ..domain.subtitle_composition import SubtitleCompositionData
+
+    register_type(
+        "subtitle_composition",
+        label="组合字幕",
+        parent_type_id=TRANSCRIPT_PORT,
+        validator=lambda value: isinstance(value, SubtitleCompositionData),
+        checkpoint_codec=SUBTITLE_COMPOSITION_CODEC,
+    )
+    register_port("subtitle_composition", type_id="subtitle_composition", label="组合字幕")
+    register_port("first_text", type_id=TRANSCRIPT_PORT, label="第一路字幕")
+    register_port("second_text", type_id=TRANSCRIPT_PORT, label="第二路字幕")
     register_type(
         TEXT_PORT, label="文本产物", validator=_is_text_artifact, checkpoint_codec=TEXT_CODEC
     )
