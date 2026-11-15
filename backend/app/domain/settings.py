@@ -1,5 +1,7 @@
 """Registry-derived defaults used only when explicitly creating new nodes."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from .node_contracts import CapabilityField
@@ -10,6 +12,8 @@ class GlobalSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     upload_concurrency: int = Field(default=3, ge=1, le=32)
     max_concurrent: int = Field(default=1, ge=1)
+    execution_log_level: Literal["debug", "info", "warning", "error"] = "info"
+    execution_log_content_enabled: bool = False
 
 
 def global_fields():

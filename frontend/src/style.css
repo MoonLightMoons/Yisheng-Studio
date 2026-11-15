@@ -719,3 +719,22 @@ button.topbar-status:disabled { cursor: default; opacity: .6; }
 .knowledge-item ul { list-style: none; padding: 0; }
 .knowledge-item li span { font-size: 11px; color: var(--quiet); }
 .media-knowledge { margin-top: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; }
+
+.run-logs-dialog .canvas-dialog { width: min(1100px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 32px)); }
+.run-logs-dialog .canvas-dialog-body, .run-logs-dialog .workflow-panel-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.run-logs { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 12px; }
+.run-log-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.run-log-filters label { display: grid; gap: 6px; min-width: 0; color: var(--muted); }
+.run-log-filters select, .run-log-filters input { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
+.run-log-actions, .run-log-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; flex-shrink: 0; }
+.run-log-content { display: flex; align-items: center; gap: 6px; }
+.run-log-list { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.run-log-events { padding: 0; margin: 0; list-style: none; }
+.run-log-events li { border-bottom: 1px solid var(--line); }
+.run-log-events summary { cursor: pointer; padding: 12px 0; overflow-wrap: anywhere; }
+.run-log-events summary > * { margin-right: 12px; }
+.run-log-events small { color: var(--muted); }
+.run-log-events pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--paper); padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.log-level.is-error, .log-level.is-warning { color: var(--danger); }
+.run-log-footer { color: var(--muted); border-top: 1px solid var(--line); }
+@media (max-width: 640px) { .run-log-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .run-logs-dialog .canvas-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); } }

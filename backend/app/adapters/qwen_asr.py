@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..application.execution_logging import emit, register_secrets, span
 from ..domain.inline_connection import InlineConnection
 from ..domain.node_execution import NodeExecutionCancelled, NodeExecutionError
 from ..domain.transcript import Segment, Transcript
@@ -143,7 +144,11 @@ def _remote_url(value, base_url):
 
 def _number(value):
     try:
-        valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
+        valid = (
+            type(value) in (int, float)
+            and (type(value) is int or math.isfinite(value))
+            and value >= 0
+        )
     except OverflowError:
         valid = False
     if not valid:
@@ -250,6 +255,7 @@ class _Session:
         key = api_key
         if not isinstance(key, str) or not key or any(ord(c) < 33 or ord(c) > 126 for c in key):
             raise QwenASRError("QWEN_CREDENTIALS_MISSING", "Qwen密钥未设置或格式无效")
+        register_secrets(key)
         self.auth = {"Authorization": f"Bearer {key}"}
 
     def client(self):
@@ -258,8 +264,34 @@ class _Session:
         return client
 
     async def json(self, client, method, url, *, limit=1024 * 1024, **kwargs):
+        with span(
+            "request",
+            adapter="qwen_asr",
+            model=self.model,
+            protocol="http",
+            config_keys=getattr(self, "parameter_keys", []),
+            stage={
+                "获取上传凭证": "policy",
+                "提交识别": "submit",
+                "查询识别任务": "poll",
+                "读取识别结果": "result",
+            }.get(self.stage, "initialization"),
+            method=method,
+            attempt=1,
+        ) as scope:
+            return await self._json_request(client, method, url, limit=limit, scope=scope, **kwargs)
+
+    async def _json_request(self, client, method, url, *, limit, scope, **kwargs):
         client.cookies.clear()
         async with client.stream(method, url, **kwargs) as response:
+            scope.update(http_status=response.status_code)
+            emit(
+                "request.headers",
+                http_status=response.status_code,
+                upstream_request_id=response.headers.get("x-request-id")
+                if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response.headers.get("x-request-id", ""))
+                else None,
+            )
             if not 200 <= response.status_code < 300:
                 raise QwenASRError(
                     "QWEN_HTTP_ERROR", f"Qwen{self.stage}失败（HTTP {response.status_code}）"
@@ -277,9 +309,46 @@ class _Session:
                 ) from None
             if not isinstance(value, dict):
                 raise QwenASRError("QWEN_RESPONSE_INVALID", f"Qwen{self.stage}未返回JSON对象")
+            raw_usage = value.get("usage")
+            usage = (
+                {
+                    key: value
+                    for key, value in raw_usage.items()
+                    if key
+                    in {
+                        "duration",
+                        "seconds",
+                        "audio_seconds",
+                        "input_tokens",
+                        "output_tokens",
+                        "total_tokens",
+                    }
+                    and type(value) in {int, float}
+                    and value >= 0
+                    and math.isfinite(value)
+                }
+                if isinstance(raw_usage, dict)
+                else {}
+            )
+            upstream = value.get("request_id")
+            safe_upstream = (
+                upstream
+                if isinstance(upstream, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", upstream)
+                else None
+            )
+            scope.update(usage=usage, upstream_request_id=safe_upstream)
+            emit(
+                "request.response",
+                http_status=response.status_code,
+                usage=usage,
+                upstream_request_id=upstream
+                if isinstance(upstream, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", upstream)
+                else None,
+            )
             return value
 
     async def run(self, path, project_id, language, parameters):
+        self.parameter_keys = sorted(parameters)
         async with self.client() as control, self.client() as oss, self.client() as result:
             self.stage = "获取上传凭证"
             response = await self.json(
@@ -292,6 +361,9 @@ class _Session:
             data = response.get("data")
             if not isinstance(data, dict):
                 raise QwenASRError("QWEN_RESPONSE_INVALID", "Qwen上传凭证无效")
+            register_secrets(
+                *(data.get(key) for key in ("policy", "signature", "oss_access_key_id"))
+            )
             required = (
                 "policy",
                 "signature",
@@ -345,16 +417,38 @@ class _Session:
             self.stage = "上传音频"
             try:
                 async with asyncio.timeout(expiry):
-                    async with oss.stream(
-                        "POST",
-                        _remote_url(data["upload_host"], self.base),
-                        content=stream,
-                        headers=stream.headers,
-                    ) as response:
-                        if response.status_code != 200:
-                            raise QwenASRError(
-                                "QWEN_UPLOAD_FAILED", f"Qwen上传失败（HTTP {response.status_code}）"
+                    with span(
+                        "request",
+                        adapter="qwen_asr",
+                        model=self.model,
+                        protocol="http",
+                        config_keys=self.parameter_keys,
+                        stage="upload",
+                        method="POST",
+                        attempt=1,
+                    ) as scope:
+                        async with oss.stream(
+                            "POST",
+                            _remote_url(data["upload_host"], self.base),
+                            content=stream,
+                            headers=stream.headers,
+                        ) as response:
+                            scope.update(http_status=response.status_code)
+                            emit(
+                                "request.headers",
+                                http_status=response.status_code,
+                                upstream_request_id=response.headers.get("x-request-id")
+                                if re.fullmatch(
+                                    r"[A-Za-z0-9_.:-]{1,128}",
+                                    response.headers.get("x-request-id", ""),
+                                )
+                                else None,
                             )
+                            if response.status_code != 200:
+                                raise QwenASRError(
+                                    "QWEN_UPLOAD_FAILED",
+                                    f"Qwen上传失败（HTTP {response.status_code}）",
+                                )
             except TimeoutError:
                 raise QwenASRError("QWEN_UPLOAD_FAILED", "Qwen上传凭证已过期，请重新运行") from None
             finally:
@@ -393,6 +487,14 @@ class _Session:
                 if not isinstance(output, dict):
                     raise QwenASRError("QWEN_RESPONSE_INVALID", "Qwen任务状态无效")
                 state = output.get("task_status")
+                emit(
+                    "asr.task_status",
+                    stage="poll",
+                    upstream_task_id=task_id,
+                    remote_status=state
+                    if state in {"SUCCEEDED", "FAILED", "CANCELED", "UNKNOWN", "PENDING", "RUNNING"}
+                    else "invalid",
+                )
                 if state == "SUCCEEDED":
                     break
                 if state in ("FAILED", "CANCELED", "UNKNOWN"):
@@ -426,15 +528,33 @@ class _Session:
         self.cancel_attempted = True
         try:
             async with asyncio.timeout(CANCEL_TIMEOUT), self.client() as client:
-                async with client.stream(
-                    "POST", f"{self.base}/tasks/{self.task_id}/cancel", headers=self.auth
-                ) as response:
-                    if response.status_code == 200:
-                        return "pending_cancel_requested"
-                    if response.status_code == 400:
-                        return "not_cancelable"
+                with span(
+                    "request", adapter="qwen_asr", stage="cancel", method="POST", attempt=1
+                ) as scope:
+                    async with client.stream(
+                        "POST", f"{self.base}/tasks/{self.task_id}/cancel", headers=self.auth
+                    ) as response:
+                        scope.update(http_status=response.status_code)
+                        emit(
+                            "request.headers",
+                            http_status=response.status_code,
+                            upstream_request_id=response.headers.get("x-request-id")
+                            if re.fullmatch(
+                                r"[A-Za-z0-9_.:-]{1,128}", response.headers.get("x-request-id", "")
+                            )
+                            else None,
+                        )
+                        if response.status_code == 200:
+                            emit("asr.cancel_result", outcome="pending_cancel_requested")
+                            return "pending_cancel_requested"
+                        if response.status_code == 400:
+                            scope.update(outcome="not_cancelable")
+                            emit("asr.cancel_result", outcome="not_cancelable")
+                            return "not_cancelable"
+                        scope.update(outcome="failed", error_code="QWEN_CANCEL_UNCONFIRMED")
         except Exception:
             pass
+        emit("asr.cancel_result", outcome="unknown")
         return "unknown"
 
 
@@ -478,6 +598,20 @@ async def transcribe(
         await _settle(work)
         cleanup = asyncio.create_task(session.cancel())
         await _settle(cleanup)
+        raise
+    except QwenASRError as error:
+        if error.code in {"QWEN_RESPONSE_INVALID", "QWEN_TASK_FAILED"}:
+            emit(
+                "asr.response_invalid",
+                level="error",
+                error_code=error.code,
+                phase={
+                    "获取上传凭证": "policy",
+                    "提交识别": "submit",
+                    "查询识别任务": "poll",
+                    "读取识别结果": "result",
+                }.get(session.stage, "initialization"),
+            )
         raise
     except httpx.HTTPError:
         raise QwenASRError(

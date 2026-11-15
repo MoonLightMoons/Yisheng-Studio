@@ -28,6 +28,7 @@ from ..domain.node_registry import (
     validate_port_value,
 )
 from ..domain.workflow import WorkflowNodeRecord
+from ..logging_utils import log_exception_metadata
 from .workflow_checkpoints import capture_source_identity, create_checkpoint, load_checkpoint
 from .workflow_media import (
     WorkflowRunCancelled as WorkflowRunCancelled,
@@ -151,7 +152,7 @@ def _execution_node(node, definition, inputs, record: WorkflowNodeRecord):
     return node.model_copy(update={"config": config}, deep=True)
 
 
-async def execute_workflow_run(
+async def _execute_workflow_run(
     store,
     run: WorkflowRun,
     cancel_event: asyncio.Event,
@@ -198,7 +199,10 @@ async def execute_workflow_run(
                 record.finished_at = run.finished_at
         store.save_workflow_run(run)
         return run
-    except Exception:
+    except Exception as error:
+        log_exception_metadata(
+            logger, error, project_id=run.project_id, audio_id=run.audio_id, run_id=run.id
+        )
         if input_record is not None and input_record.status in {
             WorkflowNodeStatus.PENDING,
             WorkflowNodeStatus.RUNNING,
@@ -299,18 +303,31 @@ async def execute_workflow_run(
             try:
                 execution_node = _execution_node(node, definition, inputs, record)
                 store.save_workflow_run(run)
-                result = await _run_registered_node(
-                    NodeExecutionContext(
-                        store=store,
-                        run=run,
-                        node=execution_node,
-                        inputs=inputs,
-                        project=project,
-                        cancel_event=cancel_event,
-                        mock_delay_ms=mock_delay_ms,
-                        available_outputs=outputs_by_node,
-                    )
+                from .execution_logging import bind_node, emit
+
+                emit(
+                    "node.config_resolved",
+                    node_id=node.id,
+                    node_type=node.type,
+                    config_keys=list(execution_node.config),
+                    parameter_sources=[
+                        {**origin.model_dump(mode="json"), "field": field}
+                        for field, origin in (record.parameter_sources or {}).items()
+                    ],
                 )
+                with bind_node(node.id, node.type):
+                    result = await _run_registered_node(
+                        NodeExecutionContext(
+                            store=store,
+                            run=run,
+                            node=execution_node,
+                            inputs=inputs,
+                            project=project,
+                            cancel_event=cancel_event,
+                            mock_delay_ms=mock_delay_ms,
+                            available_outputs=outputs_by_node,
+                        )
+                    )
                 fingerprint = node_fingerprint(
                     node,
                     execution_node.config,
@@ -346,7 +363,24 @@ async def execute_workflow_run(
                 record.finished_at = now()
                 record.error = WorkflowNodeError(type=error.code, message=str(error))
                 failed_or_blocked.add(node.id)
-            except Exception:
+            except Exception as error:
+                log_exception_metadata(
+                    logger,
+                    error,
+                    project_id=run.project_id,
+                    audio_id=run.audio_id,
+                    run_id=run.id,
+                    node_id=node.id,
+                )
+                from .execution_logging import emit
+
+                emit(
+                    "node.error",
+                    level="error",
+                    node_id=node.id,
+                    node_type=node.type,
+                    error_type=type(error).__name__,
+                )
                 record.status = WorkflowNodeStatus.FAILED
                 record.finished_at = now()
                 record.error = WorkflowNodeError(
@@ -380,8 +414,10 @@ async def execute_workflow_run(
             if record.status in {WorkflowNodeStatus.PENDING, WorkflowNodeStatus.RUNNING}:
                 record.status = WorkflowNodeStatus.BLOCKED
                 record.finished_at = now()
-    except Exception:
-        logger.exception("workflow run failed run=%s", run.id)
+    except Exception as error:
+        log_exception_metadata(
+            logger, error, project_id=run.project_id, audio_id=run.audio_id, run_id=run.id
+        )
         run.status = WorkflowRunStatus.FAILED
         run.error = WorkflowRunError(type="WORKFLOW_RUN_FAILED", message="工作流运行失败")
         for record in run.nodes:
@@ -444,8 +480,10 @@ async def execute_workflow_run(
         except NodeExecutionCancelled:
             run.status = WorkflowRunStatus.CANCELLED
             run.cancel_requested = True
-        except Exception:
-            logger.exception("knowledge publication failed run=%s", run.id)
+        except Exception as error:
+            log_exception_metadata(
+                logger, error, project_id=run.project_id, audio_id=run.audio_id, run_id=run.id
+            )
             run.status = WorkflowRunStatus.FAILED
             run.error = WorkflowRunError(
                 type="KNOWLEDGE_PUBLICATION_FAILED", message="知识版本发布失败"
@@ -458,3 +496,10 @@ async def execute_workflow_run(
                 record.agent_report.pop("knowledge_item_count", None)
     store.save_workflow_run(run)
     return run
+
+
+async def execute_workflow_run(store, run, cancel_event, *, mock_delay_ms=0):
+    from .execution_logging import bind_run
+
+    with bind_run(store.execution_logs.writer(run)):
+        return await _execute_workflow_run(store, run, cancel_event, mock_delay_ms=mock_delay_ms)

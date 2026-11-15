@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
+from .execution_logs import ExecutionLogPolicy
 from .limits import MAX_BATCH_AUDIO_ITEMS
 from .project import AudioAsset, SourceOrigin
 from .schema import CONFIGURATION_SCHEMA_VERSION as SCHEMA_VERSION
@@ -106,6 +107,7 @@ class BatchDetail(BatchSummary):
 
 
 class BatchRecord(BatchDetail):
+    execution_log_policy: ExecutionLogPolicy | None = None
     schema_version: str = SCHEMA_VERSION
     request_id: str
     request_digest: str
@@ -118,6 +120,8 @@ class BatchRecord(BatchDetail):
     @model_serializer(mode="wrap")
     def serialize_batch(self, handler):
         data = handler(self)
+        if self.execution_log_policy is None:
+            data.pop("execution_log_policy", None)
         if not self.completed_predecessors:
             data.pop("completed_predecessors", None)
         if not self.completed_predecessor_evidence:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 _LEVELS = {
@@ -26,7 +27,10 @@ _SECRET_PATTERNS = (
 def redact_secrets(value: object) -> str:
     """Return text safe for logs and user-visible diagnostics."""
 
-    text = str(value)
+    from .application.execution_logging import redact_registered
+
+    text = redact_registered(value)
+    text = re.sub(r"(?i)(?:https?|wss?)://[^\s<>\"\']+", "[URL REMOVED]", text)
     for pattern in _SECRET_PATTERNS:
         if pattern.groups == 2:
             text = pattern.sub(r"\1[REDACTED]", text)
@@ -87,7 +91,10 @@ def configure_logging(level: str, data_dir: str | Path | None = None) -> logging
     if data_dir is not None:
         path = Path(data_dir).resolve() / "voicetransl.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        add_handler(logging.FileHandler(path, encoding="utf-8"), f"file:{path}")
+        add_handler(
+            RotatingFileHandler(path, maxBytes=10 * 1024 * 1024, backupCount=3, encoding="utf-8"),
+            f"file:{path}",
+        )
     return logger
 
 
@@ -107,3 +114,24 @@ def stable_job_error(exc: BaseException) -> tuple[str, str]:
     if isinstance(code, str) and code:
         return code, str(exc)
     return "JOB_FAILED", "任务执行失败"
+
+
+def log_exception_metadata(
+    logger, error, *, project_id=None, audio_id=None, run_id=None, node_id=None
+):
+    """Report frame locations and type, never provider exception text or source lines."""
+    import traceback
+
+    frames = " > ".join(
+        f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+        for frame in traceback.extract_tb(error.__traceback__)[-20:]
+    )
+    logger.error(
+        "internal_failure type=%s project=%s audio=%s run=%s node=%s frames=%s",
+        type(error).__name__,
+        project_id,
+        audio_id,
+        run_id,
+        node_id,
+        frames,
+    )

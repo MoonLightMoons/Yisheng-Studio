@@ -958,3 +958,77 @@ async def test_context_parameter_rejected_before_upload(setup):
     with pytest.raises(ValueError):
         await qwen.transcribe(**args)
     assert not wire.requests
+
+
+@pytest.mark.asyncio
+async def test_execution_log_covers_filetrans_requests_without_upload_credentials(setup, tmp_path):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    wire, args = setup
+    writer = writer_at(tmp_path / "logs-run", True)
+    with bind_run(writer):
+        await qwen.transcribe(**args)
+    events = records(writer)
+    started = [event for event in events if event["event"] == "request.started"]
+    assert [event["stage"] for event in started] == ["policy", "upload", "submit", "poll", "result"]
+    assert all(event["data"]["model"] == args["model"] for event in started)
+    assert (
+        len(started)
+        == len(wire.requests)
+        == len([event for event in events if event["event"] == "request.finished"])
+    )
+    encoded = json.dumps(events)
+    assert all(
+        secret not in encoded
+        for secret in (
+            SECRET,
+            SIGNED,
+            POLICY["policy"],
+            POLICY["signature"],
+            POLICY["oss_access_key_id"],
+        )
+    )
+    assert not any("body" in event for event in events)
+
+
+@pytest.mark.asyncio
+async def test_cancel_log_nonexception_return_retains_remote_outcome(setup, tmp_path):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    wire, args = setup
+    wire.cancel_status = 400
+    session = qwen._Session(args["connection"], args["model"], args["api_key"])
+    session.task_id = "task-1"
+    writer = writer_at(tmp_path / "cancel-log")
+    with bind_run(writer):
+        assert await session.cancel() == "not_cancelable"
+    finished = [event for event in records(writer) if event["event"] == "request.finished"]
+    assert len(finished) == 1
+    assert finished[0]["data"]["http_status"] == 400
+    assert finished[0]["data"]["outcome"] == "not_cancelable"
+
+
+@pytest.mark.asyncio
+async def test_filetrans_transport_success_and_business_invalid_are_distinct(setup, tmp_path):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    wire, args = setup
+    wire.policy.pop("policy")
+    writer = writer_at(tmp_path / "invalid-log")
+    with bind_run(writer):
+        with pytest.raises(qwen.QwenASRError):
+            await qwen.transcribe(**args)
+    events = records(writer)
+    finished = [event for event in events if event["event"] == "request.finished"]
+    assert len(finished) == 1 and finished[0]["data"]["outcome"] == "completed"
+    assert any(
+        event["event"] == "asr.response_invalid"
+        and event["data"]["error_code"] == "QWEN_RESPONSE_INVALID"
+        for event in events
+    )

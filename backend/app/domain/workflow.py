@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from . import node_registry as _nodes
+from .execution_logs import ExecutionLogPolicy
 from .limits import MAX_BATCH_AUDIO_ITEMS
 from .node_config import (
     AudioOutputConfig as AudioOutputConfig,
@@ -299,6 +300,7 @@ class WorkflowRunError(BaseModel):
 
 
 class WorkflowRun(BaseModel):
+    execution_log_policy: ExecutionLogPolicy | None = None
     schema_version: str = WORKFLOW_SCHEMA_VERSION
     id: str
     project_id: str
@@ -329,6 +331,8 @@ class WorkflowRun(BaseModel):
     @model_serializer(mode="wrap")
     def serialize_run(self, handler):
         data = handler(self)
+        if self.execution_log_policy is None:
+            data.pop("execution_log_policy", None)
         if not self.memory_predecessors:
             data.pop("memory_predecessors", None)
         if not self.knowledge_publications:

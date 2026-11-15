@@ -655,3 +655,36 @@ async def test_context_parameter_rejected_before_handshake(tmp_path):
             )
     assert caught.value.code == "QWEN_STREAM_PARAMETERS_INVALID"
     assert not wire.handshakes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [None, "json"])
+async def test_execution_log_real_websocket_complete_and_failure(tmp_path, bad):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    wire = Wire()
+    wire.bad = bad
+    writer = writer_at(tmp_path / "logs-run", True)
+    async with platform(wire) as connection:
+        with bind_run(writer):
+            if bad:
+                with pytest.raises(qwen.QwenStreamingError):
+                    await transcribe(audio(tmp_path), connection)
+            else:
+                await transcribe(audio(tmp_path), connection)
+    events = records(writer)
+    assert len([event for event in events if event["event"] == "request.started"]) == 1
+    assert all(
+        event["data"]["model"] == "new-compatible-model-not-in-any-list"
+        for event in events
+        if event["event"] == "request.started"
+    )
+    finished = [event for event in events if event["event"] == "request.finished"]
+    assert len(finished) == 1
+    assert finished[0]["data"]["outcome"] == ("failed" if bad else "completed")
+    assert any(event["event"] == "asr.stream_summary" for event in events)
+    encoded = json.dumps(events)
+    assert SECRET not in encoded and UNSAFE not in encoded
+    assert not any("body" in event for event in events)

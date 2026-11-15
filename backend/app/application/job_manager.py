@@ -62,6 +62,17 @@ class JobManager:
         self.max_concurrent = max_concurrent
         self.semaphore = AdjustableLimiter(max_concurrent)
 
+    def capture_log_policy(self):
+        from ..domain.execution_logs import ExecutionLogPolicy
+
+        settings_store = getattr(self, "settings_store", None)
+        if settings_store is None:
+            return ExecutionLogPolicy()
+        current = settings_store.load().global_
+        return ExecutionLogPolicy(
+            level=current.execution_log_level, content_enabled=current.execution_log_content_enabled
+        )
+
     def set_max_concurrent(self, limit):
         self.semaphore.resize(limit)
         self.max_concurrent = limit
@@ -95,6 +106,7 @@ class JobManager:
         source_node_id=None,
         memory_predecessors=None,
         source_sequence=None,
+        execution_log_policy=None,
     ):
         return await self.start_workflow(
             project_id,
@@ -105,6 +117,7 @@ class JobManager:
             _sequence=sequence,
             _memory_predecessors=memory_predecessors,
             _source_sequence=source_sequence,
+            _execution_log_policy=execution_log_policy,
             source_node_id=source_node_id,
         )
 
@@ -144,6 +157,7 @@ class JobManager:
         expected_group_revisions=None,
         _memory_predecessors=None,
         _source_sequence=None,
+        _execution_log_policy=None,
     ):
         async with self.store.mutation_lock(project_id):
             async with self._lock(project_id, audio_id):
@@ -281,6 +295,7 @@ class JobManager:
                     raise ConnectionSnapshotError(error.code, str(error)) from None
                 queued_mock_delay_ms = self.delay_ms
                 run = WorkflowRun(
+                    execution_log_policy=_execution_log_policy or self.capture_log_policy(),
                     id=f"wfr_{uuid4().hex}",
                     project_id=project_id,
                     audio_id=audio_id,

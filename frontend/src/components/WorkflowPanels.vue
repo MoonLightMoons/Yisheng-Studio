@@ -3,7 +3,7 @@ import AgentRunReport from './AgentRunReport.vue'
 import { computed } from 'vue'
 import { hasMessage, locale, message, t } from '../i18n'
 import { resolveArtifactUrl, useWorkflowStore, sourceScopeLabel, frozenSourceGroup, workflowErrorLabel, type WorkflowNodeRun } from '../stores/workflow'
-import { runRecords } from '../workflow/runRecords'
+import RunLogs from './RunLogs.vue'
 import CanvasDialog from './CanvasDialog.vue'
 import { useWorkflowExecution } from '../composables/workflowExecution'
 import NodeRunParameters from './NodeRunParameters.vue'
@@ -16,7 +16,6 @@ const execution = useWorkflowExecution()
 const title = computed(() => t(`workflow.${props.panel === 'artifacts' ? 'panelArtifacts' : props.panel === 'logs' ? 'panelLogs' : 'panelRun'}`))
 const canRun = computed(() => !execution.reason.value)
 const artifacts = computed(() => store.run?.nodes.filter((node) => node.artifact) || [])
-const records = computed(() => store.run ? runRecords(store.run) : [])
 
 function statusLabel(status: string | undefined, node = false) {
   if (!status) return t('workflow.notRun')
@@ -71,7 +70,7 @@ async function retryOutputs() {
 </script>
 
 <template>
-  <CanvasDialog :open="!!panel" :title="title" @close="emit('close')">
+  <CanvasDialog :class="{ 'run-logs-dialog': panel === 'logs' }" :open="!!panel" :title="title" @close="emit('close')">
     <div class="workflow-panel-content" :data-panel="panel">
       <template v-if="panel === 'run'">
         <CloudWorkflowNotice :workflow="store.draft" :audio-count="store.boundAudioIds?.length ?? ((store.boundAudioId || store.audioId) ? 1 : 0)" />
@@ -132,12 +131,7 @@ async function retryOutputs() {
       <template v-else-if="panel === 'logs'">
         <p class="workflow-panel-meta">{{ summary }}</p>
         <p v-if="!store.run" class="workflow-panel-empty">{{ t('workflow.noRuns') }}</p>
-        <ol v-else class="workflow-records">
-          <li v-for="record in records" :key="record.id" class="workflow-record" :data-record="record.id">
-            <time class="workflow-record-time" :datetime="record.timestamp || undefined">{{ dateLabel(record.timestamp) }}</time>
-            <div><strong>{{ record.nodeId || t('workflow.panelRunScope') }}</strong><span>{{ t(`workflow.${record.labelKey}`) }}<template v-if="record.status"> · {{ statusLabel(record.status, !!record.nodeId) }}</template></span><p v-if="record.error" class="workflow-record-error">{{ workflowErrorLabel(record.error) }}</p><NodeRunParameters v-if="record.parameters" :node="record.parameters" /></div>
-          </li>
-        </ol>
+        <RunLogs v-else :key="`${store.run.project_id}:${store.run.audio_id}:${store.run.id}`" :run="store.run" />
       </template>
     </div>
   </CanvasDialog>

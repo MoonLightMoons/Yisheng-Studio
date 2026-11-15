@@ -95,6 +95,7 @@ describe('canvas run panels', () => {
   })
 
   it('shows recorded parameter sources and actual values safely in run details and logs across locales', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ available: false, events: [], next_after_seq: null, next_before_seq: null, has_more: false, last_seq: 0, complete: true, integrity: 'legacy', truncated: false, write_error: false, policy: null })))
     const { props, store } = mount()
     const node = { ...nodeRecord(), config: { language: 'fallback' }, effective_config: { language: '<img src=x onerror=alert(1)>', enabled: false, count: 0 }, parameter_sources: {
       language: { kind: 'connection' as const, edge_id: 'parameter-edge', source_node_id: 'string-1', source_port: 'string', target_port: 'language' },
@@ -118,6 +119,7 @@ describe('canvas run panels', () => {
   })
 
   it('distinguishes historical missing fields from unresolved frozen parameters and never fills current defaults', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ available: false, events: [], next_after_seq: null, next_before_seq: null, has_more: false, last_seq: 0, complete: true, integrity: 'legacy', truncated: false, write_error: false, policy: null })))
     const { props, store } = mount()
     store.run = runBody({ nodes: [nodeRecord('historical'), { ...nodeRecord('queued'), status: 'pending', effective_config: null, parameter_sources: { filename_stem: { kind: 'config' } } }] })
     for (const panel of ['run', 'logs'] as const) {
@@ -259,6 +261,7 @@ describe('canvas run panels', () => {
   })
 
   it('renders recorded times and real errors without inventing start, finish or cancellation times, and switches language in place', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ available: false, events: [], next_after_seq: null, next_before_seq: null, has_more: false, last_seq: 0, complete: true, integrity: 'legacy', truncated: false, write_error: false, policy: null })))
     const { store } = mount('logs')
     const error = '<script>real failure</script>'
     store.run = runBody({ status: 'failed', cancel_requested: true, error: { type: 'EXTENSION_ERROR', message: error }, nodes: [{ ...nodeRecord(), status: 'failed', artifact: null, error: { type: 'NODE_EXTENSION_ERROR', message: '真实节点错误' } }] })

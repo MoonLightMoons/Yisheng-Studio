@@ -9,9 +9,11 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 
 import httpx
 
+from ..application.execution_logging import emit, register_secrets, span
 from ..domain.inline_connection import InlineConnection
 from ..domain.node_execution import NodeExecutionCancelled, NodeExecutionError
 from .llm_translation_protocol import (
@@ -285,12 +287,63 @@ def _parse_output(envelope, expected):
         ) from None
 
 
-async def _request(client, endpoint, api_key, payload):
+def _service_origin(url):
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname}" + (
+        f":{parts.port}" if parts.port is not None else ""
+    )
+
+
+def _upstream_id(value):
+    return (
+        value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) else None
+    )
+
+
+def _trace_envelope(envelope, status, scope):
+    if not isinstance(envelope, dict):
+        return
+    raw_usage = envelope.get("usage")
+    usage = {
+        key: raw_usage[key]
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        if isinstance(raw_usage, dict) and type(raw_usage.get(key)) is int and raw_usage[key] >= 0
+    }
+    choices = envelope.get("choices")
+    message = (
+        choices[0].get("message")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+        else None
+    )
+    scope.update(
+        http_status=status,
+        usage=usage,
+        upstream_request_id=_upstream_id(envelope.get("id") or envelope.get("request_id")),
+    )
+    emit(
+        "request.response",
+        http_status=status,
+        upstream_request_id=_upstream_id(envelope.get("id") or envelope.get("request_id")),
+        usage=usage,
+        body={"generated_content": message.get("content")} if isinstance(message, dict) else None,
+    )
+
+
+async def _request(client, endpoint, api_key, payload, scope):
     client.cookies.clear()
     async with client.stream(
         "POST", endpoint, headers={"Authorization": f"Bearer {api_key}"}, json=payload
     ) as response:
         status = response.status_code
+        scope.update(
+            http_status=status,
+            upstream_request_id=_upstream_id(response.headers.get("x-request-id")),
+        )
+        emit(
+            "request.headers",
+            http_status=status,
+            upstream_request_id=_upstream_id(response.headers.get("x-request-id")),
+        )
         if not 200 <= status < 300:
             return None, status, response.headers.get("Retry-After")
         content = bytearray()
@@ -299,7 +352,9 @@ async def _request(client, endpoint, api_key, payload):
                 raise LLMTranslationError("RESPONSE_TOO_LARGE", "翻译服务响应超出安全大小限制")
             content.extend(chunk)
         try:
-            return _json(content), status, None
+            envelope = _json(content)
+            _trace_envelope(envelope, status, scope)
+            return envelope, status, None
         except (ValueError, UnicodeError, RecursionError):
             raise LLMTranslationError("RESPONSE_INVALID", "翻译服务未返回合法JSON响应") from None
 
@@ -359,48 +414,78 @@ async def _run(
                     "CONFIG_INVALID", "单次翻译请求超出安全大小限制"
                 ) from None
             for attempt in range(max_attempts):
-                count += 1
-                try:
-                    envelope, status, retry_after = await _request(
-                        client,
-                        connection.base_url.rstrip("/") + "/chat/completions",
-                        api_key,
-                        payload,
-                    )
-                    if not 200 <= status < 300:
-                        error = LLMTranslationError(
-                            "HTTP_ERROR", f"翻译服务请求失败（HTTP {status}）", http_status=status
+                with span(
+                    "request",
+                    adapter="llm_translation",
+                    model=model,
+                    stage="translate",
+                    service_origin=_service_origin(connection.base_url),
+                    attempt=attempt + 1,
+                    segment_ids=[item["id"] for item in items],
+                    body=payload,
+                ) as scope:
+                    count += 1
+                    try:
+                        envelope, status, retry_after = await _request(
+                            client,
+                            connection.base_url.rstrip("/") + "/chat/completions",
+                            api_key,
+                            payload,
+                            scope,
                         )
-                        if (status == 429 or 500 <= status <= 599) and attempt + 1 < max_attempts:
-                            await asyncio.sleep(_retry_after(retry_after, attempt))
-                            continue
-                        raise error
-                    if isinstance(envelope, dict) and isinstance(envelope.get("usage"), dict):
-                        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                            value = envelope["usage"].get(key)
-                            if type(value) is int and value >= 0:
-                                usage[key] = usage.get(key, 0) + value
-                    result, language = _parse_output(envelope, {item["id"] for item in items})
-                    if output_language is not None and language != output_language:
-                        raise LLMTranslationError("OUTPUT_INVALID", "不同翻译批次返回的语言不一致")
-                except LLMTranslationError as error:
-                    if (
-                        error.code
-                        not in {
-                            "LLM_TRANSLATION_OUTPUT_INVALID",
-                            "LLM_TRANSLATION_RESPONSE_INVALID",
-                        }
-                        or attempt + 1 == max_attempts
-                    ):
-                        raise
-                    await asyncio.sleep(0)
-                    continue
-                output_bytes += sum(len(text.encode("utf-8")) for text in result.values())
-                if output_bytes > MAX_TOTAL_OUTPUT_BYTES:
-                    raise LLMTranslationError("RESPONSE_TOO_LARGE", "翻译结果总量超出安全大小限制")
-                output_language = language
-                translated.update(result)
-                break
+                        if not 200 <= status < 300:
+                            error = LLMTranslationError(
+                                "HTTP_ERROR",
+                                f"翻译服务请求失败（HTTP {status}）",
+                                http_status=status,
+                            )
+                            if (
+                                status == 429 or 500 <= status <= 599
+                            ) and attempt + 1 < max_attempts:
+                                scope.update(
+                                    outcome="failed", error_code=error.code, http_status=status
+                                )
+                                emit(
+                                    "request.retry",
+                                    outcome="failed",
+                                    error_code=error.code,
+                                    http_status=status,
+                                )
+                                await asyncio.sleep(_retry_after(retry_after, attempt))
+                                continue
+                            raise error
+                        if isinstance(envelope, dict) and isinstance(envelope.get("usage"), dict):
+                            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                                value = envelope["usage"].get(key)
+                                if type(value) is int and value >= 0:
+                                    usage[key] = usage.get(key, 0) + value
+                        result, language = _parse_output(envelope, {item["id"] for item in items})
+                        if output_language is not None and language != output_language:
+                            raise LLMTranslationError(
+                                "OUTPUT_INVALID", "不同翻译批次返回的语言不一致"
+                            )
+                    except LLMTranslationError as error:
+                        if (
+                            error.code
+                            not in {
+                                "LLM_TRANSLATION_OUTPUT_INVALID",
+                                "LLM_TRANSLATION_RESPONSE_INVALID",
+                            }
+                            or attempt + 1 == max_attempts
+                        ):
+                            raise
+                        scope.update(outcome="failed", error_code=error.code)
+                        emit("request.retry", outcome="failed", error_code=error.code)
+                        await asyncio.sleep(0)
+                        continue
+                    output_bytes += sum(len(text.encode("utf-8")) for text in result.values())
+                    if output_bytes > MAX_TOTAL_OUTPUT_BYTES:
+                        raise LLMTranslationError(
+                            "RESPONSE_TOO_LARGE", "翻译结果总量超出安全大小限制"
+                        )
+                    output_language = language
+                    translated.update(result)
+                    break
     return TranslationResult(translated, count, usage, output_language)
 
 
@@ -419,6 +504,7 @@ async def translate(
     additional_parameters=None,
     cancel_event,
 ):
+    register_secrets(api_key)
     additional_parameters = {} if additional_parameters is None else additional_parameters
     records, blanks = _preflight(
         items,

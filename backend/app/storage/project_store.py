@@ -55,6 +55,9 @@ class FileSystemProjectStore:
         if self.projects_dir.exists() and self.projects_dir.is_symlink():
             raise ValueError("projects directory must not be a symlink")
         self.projects_dir.mkdir(parents=True, exist_ok=True)
+        from .execution_log_store import ExecutionLogStore
+
+        self.execution_logs = ExecutionLogStore(self)
         self._metadata_lock = RLock()
         self._mutation_locks: dict[str, asyncio.Lock] = {}
 
@@ -210,6 +213,7 @@ class FileSystemProjectStore:
         directory = self.workflow_run_dir(run.project_id, run.audio_id, run.id)
         directory.mkdir(parents=False, exist_ok=False)
         atomic_write_json(directory / "run.json", run.model_dump(mode="json"))
+        self.execution_logs.observe(run, created=True)
         self._touch_project(run.project_id)
         return directory
 
@@ -221,6 +225,7 @@ class FileSystemProjectStore:
         if path.is_symlink():
             raise ValueError("workflow run state must not be a symlink")
         atomic_write_json(path, run.model_dump(mode="json"))
+        self.execution_logs.observe(run)
         self._touch_project(run.project_id)
         return directory
 
@@ -303,6 +308,9 @@ class FileSystemProjectStore:
                             WorkflowRunStatus.CANCELLING,
                         }:
                             continue
+                        writer = self.execution_logs.writer(run)
+                        if writer is not None:
+                            writer.prime(run)
                         run.status = WorkflowRunStatus.INTERRUPTED
                         run.finished_at = datetime.now(timezone.utc)
                         for node in run.nodes:
@@ -314,6 +322,7 @@ class FileSystemProjectStore:
                                 node.finished_at = run.finished_at
                         directory_path = self.workflow_run_dir(project.id, audio.id, run.id)
                         atomic_write_json(directory_path / "run.json", run.model_dump(mode="json"))
+                        self.execution_logs.observe(run)
                 except Exception:
                     continue
 

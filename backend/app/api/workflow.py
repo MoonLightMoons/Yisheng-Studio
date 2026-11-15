@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from ..application.workflow_connections import (
@@ -31,6 +31,105 @@ from ..storage import ProjectNotFound
 from ..storage.project_store import WorkflowRevisionConflict
 
 router = APIRouter(prefix="/api/v1")
+
+
+def _log_operation(request, run, operation):
+    from ..storage.execution_log_store import ExecutionLogError
+
+    try:
+        return operation(request.app.state.store.execution_logs)
+    except ExecutionLogError as error:
+        raise HTTPException(409, detail=_error(error.code, str(error))) from None
+    except OSError:
+        raise HTTPException(503, detail=_error("RUN_LOG_IO_ERROR", "日志读取失败")) from None
+
+
+@router.get("/projects/{pid}/audios/{aid}/workflow-runs/{rid}/logs")
+async def workflow_logs(
+    pid: str,
+    aid: str,
+    rid: str,
+    request: Request,
+    limit: int = Query(100, ge=1, le=500),
+    after_seq: int | None = Query(None, ge=0),
+    before_seq: int | None = Query(None, ge=1),
+    level: Literal["debug", "info", "warning", "error"] | None = None,
+    node_id: str | None = None,
+    stage: str | None = None,
+    event: str | None = None,
+    call_id: str | None = None,
+):
+    run = _run(request, pid, aid, rid)
+    if after_seq is not None and before_seq is not None:
+        raise HTTPException(422, detail=_error("RUN_LOG_CURSOR_CONFLICT", "日志游标不能同时指定"))
+    return _log_operation(
+        request,
+        run,
+        lambda logs: logs.page(
+            run,
+            limit=limit,
+            after_seq=after_seq,
+            before_seq=before_seq,
+            level=level,
+            node_id=node_id,
+            stage=stage,
+            event=event,
+            call_id=call_id,
+        ),
+    )
+
+
+@router.get("/projects/{pid}/audios/{aid}/workflow-runs/{rid}/logs/download")
+async def download_workflow_logs(
+    pid: str,
+    aid: str,
+    rid: str,
+    request: Request,
+    include_content: bool = False,
+    level: Literal["debug", "info", "warning", "error"] | None = None,
+    node_id: str | None = None,
+    stage: str | None = None,
+    event: str | None = None,
+    call_id: str | None = None,
+):
+    import json
+
+    run = _run(request, pid, aid, rid)
+
+    def download(logs):
+        records, meta = logs.snapshot(run)
+        if not meta["available"]:
+            raise HTTPException(404, detail=_error("RUN_LOG_UNAVAILABLE", "旧运行未捕获日志"))
+        filters = dict(level=level, node_id=node_id, stage=stage, event=event, call_id=call_id)
+        lines = [
+            json.dumps(
+                {key: value for key, value in item.items() if include_content or key != "body"},
+                ensure_ascii=False,
+            )
+            for item in records
+            if logs.matches(item, filters)
+        ]
+        return Response(
+            "\n".join(lines) + ("\n" if lines else ""),
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": f'attachment; filename="{run.id}-logs.jsonl"'},
+        )
+
+    return _log_operation(request, run, download)
+
+
+@router.get("/projects/{pid}/audios/{aid}/workflow-runs/{rid}/logs/{seq}")
+async def workflow_log_detail(pid: str, aid: str, rid: str, seq: int, request: Request):
+    run = _run(request, pid, aid, rid)
+
+    def detail(logs):
+        records, meta = logs.snapshot(run)
+        if 1 <= seq <= len(records):
+            return records[seq - 1]
+        code = "RUN_LOG_EVENT_NOT_FOUND" if meta["available"] else "RUN_LOG_UNAVAILABLE"
+        raise HTTPException(404, detail=_error(code, "日志事件不存在"))
+
+    return _log_operation(request, run, detail)
 
 
 def _error(code: str, message: str, details=None) -> dict:

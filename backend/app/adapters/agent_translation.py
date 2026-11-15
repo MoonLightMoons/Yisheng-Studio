@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from ..application.execution_logging import emit, register_secrets, span
 from ..domain.group_corpus import MAX_CORPUS_CHARACTERS
 from ..domain.node_execution import NodeExecutionCancelled, NodeExecutionError
 from . import llm_translation as baseline
@@ -191,49 +192,86 @@ class _Session:
         for attempt in range(self.attempts):
             if self.count >= self.options.max_requests:
                 _fail("BUDGET_EXHAUSTED", "Agent 请求预算耗尽；未产出部分成功结果")
-            self.count += 1
-            self.client.cookies.clear()
-            async with self.client.stream(
-                "POST",
-                self.connection.base_url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
-            ) as response:
-                status = response.status_code
-                if not 200 <= status < 300:
-                    if (status == 429 or 500 <= status <= 599) and attempt + 1 < self.attempts:
-                        await asyncio.sleep(
-                            baseline._retry_after(response.headers.get("Retry-After"), attempt)
-                        )
-                        continue
-                    _fail("HTTP_ERROR", f"Agent 服务请求失败（HTTP {status}）")
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                        _fail("RESPONSE_TOO_LARGE", "Agent 服务响应超出安全大小限制")
-                    body.extend(chunk)
-            try:
+            with span(
+                "request",
+                adapter="agent_translation",
+                model=self.model,
+                stage=stage,
+                service_origin=baseline._service_origin(self.connection.base_url),
+                attempt=attempt + 1,
+                segment_ids=[item["id"] for item in data.get("items", [])],
+                body=payload,
+            ) as scope:
+                self.count += 1
+                self.client.cookies.clear()
+                async with self.client.stream(
+                    "POST",
+                    self.connection.base_url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json=payload,
+                ) as response:
+                    status = response.status_code
+                    scope.update(
+                        http_status=status,
+                        upstream_request_id=baseline._upstream_id(
+                            response.headers.get("x-request-id")
+                        ),
+                    )
+                    emit(
+                        "request.headers",
+                        http_status=status,
+                        upstream_request_id=baseline._upstream_id(
+                            response.headers.get("x-request-id")
+                        ),
+                    )
+                    if not 200 <= status < 300:
+                        if (status == 429 or 500 <= status <= 599) and attempt + 1 < self.attempts:
+                            scope.update(
+                                outcome="failed",
+                                error_code="AGENT_TRANSLATION_HTTP_ERROR",
+                                http_status=status,
+                            )
+                            emit(
+                                "request.retry",
+                                outcome="failed",
+                                error_code="AGENT_TRANSLATION_HTTP_ERROR",
+                                http_status=status,
+                            )
+                            await asyncio.sleep(
+                                baseline._retry_after(response.headers.get("Retry-After"), attempt)
+                            )
+                            continue
+                        _fail("HTTP_ERROR", f"Agent 服务请求失败（HTTP {status}）")
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                            _fail("RESPONSE_TOO_LARGE", "Agent 服务响应超出安全大小限制")
+                        body.extend(chunk)
                 try:
-                    envelope = baseline._json(body)
-                except (ValueError, UnicodeError, RecursionError):
-                    _fail("RESPONSE_INVALID")
-                if isinstance(envelope, dict) and isinstance(envelope.get("usage"), dict):
-                    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                        value = envelope["usage"].get(key)
-                        if type(value) is int and value >= 0:
-                            self.usage[key] = self.usage.get(key, 0) + value
-                return validate(_content(envelope))
-            except AgentTranslationError as error:
-                if (
-                    error.code
-                    not in {
-                        "AGENT_TRANSLATION_OUTPUT_INVALID",
-                        "AGENT_TRANSLATION_RESPONSE_INVALID",
-                    }
-                    or attempt + 1 == self.attempts
-                ):
-                    raise
-                await asyncio.sleep(0)
+                    try:
+                        envelope = baseline._json(body)
+                    except (ValueError, UnicodeError, RecursionError):
+                        _fail("RESPONSE_INVALID")
+                    if isinstance(envelope, dict) and isinstance(envelope.get("usage"), dict):
+                        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                            value = envelope["usage"].get(key)
+                            if type(value) is int and value >= 0:
+                                self.usage[key] = self.usage.get(key, 0) + value
+                    baseline._trace_envelope(envelope, status, scope)
+                    return validate(_content(envelope))
+                except AgentTranslationError as error:
+                    if (
+                        error.code
+                        not in {
+                            "AGENT_TRANSLATION_OUTPUT_INVALID",
+                            "AGENT_TRANSLATION_RESPONSE_INVALID",
+                        }
+                        or attempt + 1 == self.attempts
+                    ):
+                        raise
+                    scope.update(outcome="failed", error_code=error.code)
+                    emit("request.retry", outcome="failed", error_code=error.code)
+                    await asyncio.sleep(0)
 
     def tool(self, action, sources):
         if self.tool_steps >= self.options.max_tool_steps:
@@ -473,6 +511,12 @@ async def _run(
             elif len(new_legacy) > options.max_memory_items:
                 _fail("MEMORY_BUDGET_EXHAUSTED", "Agent 记忆预算不足以保留既有记忆及冲突证据")
             draft, merged = updated, new_legacy
+            emit(
+                "knowledge.proposal",
+                proposal_count=len(results),
+                accepted_count=len(results),
+                count=len({item["id"] for item in updated} - initial_ids),
+            )
             return {
                 "action": "propose_memory",
                 "results": results,
@@ -529,7 +573,35 @@ async def _run(
                 }
             )
 
-        async def stage_request(stage, data, validate):
+        async def stage_request(stage, data, validate, *, round_number=None):
+            with span(
+                "stage",
+                adapter="agent_translation",
+                stage=stage,
+                round=round_number,
+                segment_ids=[item["id"] for item in data.get("items", [])],
+            ):
+                value = await stage_request_inner(stage, data, validate)
+                if stage == "review":
+                    emit(
+                        "review.completed",
+                        round=round_number,
+                        outcome="passed" if value["passed"] else "issues_found",
+                        issue_count=len(value["issues"]),
+                        segment_ids=[issue["id"] for issue in value["issues"]],
+                        body={"issues": value["issues"]},
+                    )
+                elif stage == "repair":
+                    emit(
+                        "repair.completed",
+                        round=round_number,
+                        segment_ids=sorted(value[0]),
+                        repair_count=len(value[0]),
+                        body={"repairs": value[0]},
+                    )
+                return value
+
+        async def stage_request_inner(stage, data, validate):
             nonlocal last_tool
             while True:
                 supplied = {
@@ -578,7 +650,25 @@ async def _run(
 
                 is_tool, value = await session.request(stage, supplied, validate_stage)
                 if is_tool:
-                    last_tool = tool(value)
+                    with span(
+                        "tool",
+                        tool=value.get("action"),
+                        argument_keys=sorted(value),
+                        body={"arguments": value},
+                    ) as tool_scope:
+                        last_tool = tool(value)
+                        tool_scope.update(
+                            result_count=len(last_tool)
+                            if isinstance(last_tool, list)
+                            else len(last_tool.get("items", last_tool.get("results", [])))
+                        )
+                        emit(
+                            "tool.result",
+                            result_count=len(last_tool)
+                            if isinstance(last_tool, list)
+                            else len(last_tool.get("items", last_tool.get("results", []))),
+                            body={"result": last_tool},
+                        )
                     continue
                 return value
 
@@ -662,7 +752,10 @@ async def _run(
                     ],
                 }
                 review = await stage_request(
-                    "review", review_data, lambda value: _review(value, set(result))
+                    "review",
+                    review_data,
+                    lambda value: _review(value, set(result)),
+                    round_number=round_number + 1,
                 )
                 reviews += 1
                 issues_found += len(review["issues"])
@@ -679,7 +772,10 @@ async def _run(
                     "current_translations": review_data["translations"],
                 }
                 fixed, _ = await stage_request(
-                    "repair", repair_data, lambda value: parse(value, flagged)
+                    "repair",
+                    repair_data,
+                    lambda value: parse(value, flagged),
+                    round_number=round_number + 1,
                 )
                 result.update(fixed)
                 repairs += 1
@@ -733,6 +829,7 @@ async def translate(
     visibility_sequence=None,
 ):
     """Translate frozen current text and return only fully reviewed, evidenced results."""
+    register_secrets(api_key)
     parameters = {} if additional_parameters is None else additional_parameters
     try:
         records, blanks = baseline._preflight(

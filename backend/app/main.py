@@ -2,6 +2,8 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -19,7 +21,7 @@ from .application import EventBus, JobManager
 from .application.batch_manager import BatchManager
 from .config import LOOPBACK_ORIGIN_REGEX, load_settings
 from .domain.schema import SchemaVersionError, document_version
-from .logging_utils import configure_logging
+from .logging_utils import configure_logging, log_exception_metadata
 from .storage import FileSystemProjectStore
 from .storage.settings_store import SettingsStore
 
@@ -47,6 +49,7 @@ def create_app(data_dir=None):
         settings.max_concurrent,
         False,
     )
+    jobs.settings_store = settings_store
     batches = BatchManager(store, jobs)
 
     @asynccontextmanager
@@ -75,6 +78,27 @@ def create_app(data_dir=None):
     )
     logger = logging.getLogger("voicetransl.api")
 
+    @app.middleware("http")
+    async def request_summary(request, call_next):
+        request_id = uuid4().hex
+        started = monotonic()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            route = request.scope.get("route")
+            logger.info(
+                "request_id=%s method=%s route=%s status=%s duration_ms=%.3f",
+                request_id,
+                request.method,
+                getattr(route, "path", "unmatched"),
+                status,
+                (monotonic() - started) * 1000,
+            )
+
     def schema_version_response(document: str) -> JSONResponse:
         return JSONResponse(
             status_code=422,
@@ -91,7 +115,7 @@ def create_app(data_dir=None):
 
     @app.exception_handler(SchemaVersionError)
     async def schema_version_error(_request: Request, exc: SchemaVersionError):
-        logger.warning("Unsupported schema version for %s: %r", exc.document, exc.version)
+        logger.warning("Unsupported schema version for %s", exc.document)
         return schema_version_response(exc.document)
 
     @app.exception_handler(HTTPException)
@@ -142,7 +166,7 @@ def create_app(data_dir=None):
     async def internal_error(_request: Request, exc: Exception):
         # Keep implementation details and tracebacks in server logs.  The API
         # contract always exposes a stable, user-facing error object.
-        logger.exception("Unhandled backend exception", exc_info=exc)
+        log_exception_metadata(logger, exc)
         return JSONResponse(
             status_code=500,
             content={

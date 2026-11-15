@@ -20,6 +20,7 @@ from ..domain.workflow import (
     validate_workflow_resources,
     workflow_snapshot,
 )
+from ..logging_utils import log_exception_metadata
 from ..storage.batch_store import BatchStore
 from .workflow_connections import (
     freeze_workflow_connections,
@@ -273,7 +274,11 @@ class BatchManager:
                         origin=old.origin if old else origin,
                     )
                 )
+            log_policy = retry.execution_log_policy if retry is not None else None
+            if log_policy is None:
+                log_policy = self.jobs.capture_log_policy()
             batch = BatchRecord(
+                execution_log_policy=log_policy,
                 id=f"bat_{uuid4().hex}",
                 project_id=pid,
                 workflow_revision=snapshot.workflow_revision,
@@ -381,8 +386,8 @@ class BatchManager:
         for batch in changed.values():
             try:
                 self._finish(batch)
-            except OSError:
-                logger.exception("Unable to persist blocked batch %s", batch.id)
+            except OSError as error:
+                log_exception_metadata(logger, error, project_id=batch.project_id)
 
     def _worker_done(self, task):
         claim = self.unstarted_claims.pop(task, None)
@@ -391,13 +396,13 @@ class BatchManager:
             self.claimed_sources.discard(claim[2:])
         self.workers.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            logger.error("Batch worker stopped", exc_info=task.exception())
+            log_exception_metadata(logger, task.exception())
             for batch in list(self.active.values()):
                 if not any(item.status in ACTIVE_ITEM_STATUSES for item in batch.items):
                     try:
                         self._finish(batch)
-                    except OSError:
-                        logger.exception("Unable to persist terminal batch %s", batch.id)
+                    except OSError as error:
+                        log_exception_metadata(logger, error, project_id=batch.project_id)
         self._dispatch()
 
     def _release(self, batch, item, active_audio=None):
@@ -504,6 +509,7 @@ class BatchManager:
                 source_node_id=item.source_node_id,
                 source_sequence=item.source_sequence,
                 memory_predecessors=memory_predecessors,
+                execution_log_policy=batch.execution_log_policy,
             )
             task = self.jobs.tasks.get((batch.project_id, item.audio_id))
             item.run_id = run.id
@@ -520,13 +526,25 @@ class BatchManager:
             else:
                 item.status = "interrupted"
                 raise
-        except Exception:
-            logger.exception("Batch item failed: %s/%s", bid, item.audio_id)
+        except Exception as error:
+            log_exception_metadata(
+                logger,
+                error,
+                project_id=batch.project_id,
+                audio_id=item.audio_id,
+                run_id=run.id if run else None,
+            )
             if run is not None and task is not None and not task.done():
                 try:
                     self.jobs.cancel_workflow(batch.project_id, item.audio_id, run.id, force=True)
-                except Exception:
-                    logger.exception("Unable to persist cancellation for %s", run.id)
+                except Exception as error:
+                    log_exception_metadata(
+                        logger,
+                        error,
+                        project_id=batch.project_id,
+                        audio_id=item.audio_id,
+                        run_id=run.id,
+                    )
                 finally:
                     if not task.done():
                         task.cancel()

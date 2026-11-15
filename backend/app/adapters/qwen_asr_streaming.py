@@ -20,6 +20,7 @@ from uuid import uuid4
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from ..application.execution_logging import emit, register_secrets, span
 from ..domain.node_execution import NodeExecutionCancelled, NodeExecutionError
 from ..domain.transcript import Segment, Transcript
 from .qwen_streaming_protocol import (
@@ -384,121 +385,166 @@ class QwenStreamingASRAdapter:
             await _join(cancelled)
 
     async def _run(self, path, project_id, language, endpoint, model, parameters, api_key):
+        register_secrets(api_key)
         try:
             stream = path.open("rb")
         except OSError:
             raise _error("AUDIO_INVALID", "无法读取输入音频文件") from None
         ws = None
+        scope = None
+        counters = {"audio_bytes": 0, "response_count": 0}
         try:
             rate, duration, identity = await _disk_call(_inspect_wav, stream)
-            ws = await _NoRedirectConnect(
-                endpoint,
-                additional_headers={"Authorization": f"Bearer {api_key}"},
-                compression=None,
-                proxy=None,
-                max_size=MAX_EVENT_BYTES,
-                max_queue=4,
-                write_limit=CHUNK_SIZE,
-                close_timeout=CLOSE_TIMEOUT,
-                open_timeout=None,
-                logger=_PRIVATE_LOGGER,
-            )
-            task_id = uuid4().hex
-            await ws.send(
-                json.dumps(
-                    {
-                        "header": {"action": "run-task", "task_id": task_id, "streaming": "duplex"},
-                        "payload": {
-                            "task_group": "audio",
-                            "task": "asr",
-                            "function": "recognition",
-                            "model": model,
-                            "parameters": {
-                                **parameters,
-                                "format": "wav",
-                                "sample_rate": rate,
-                                "language_hints": [language],
-                            },
-                            "input": {},
-                        },
-                    },
-                    ensure_ascii=False,
-                )
-            )
-            event, _ = await _event(ws, task_id)
-            if event != "task-started":
-                raise _error("PROTOCOL_INVALID", "平台未确认识别任务开始")
-            finished_sending = asyncio.Event()
-            sentences = _Sentences(language)
-
-            async def send():
-                chunk_size = max(2, min(CHUNK_SIZE, (rate // 10) * 2))
-                sent = 0
-                started = asyncio.get_running_loop().time()
-                while True:
-                    chunk = await _disk_call(_read_audio_chunk, stream, chunk_size, identity)
-                    if not chunk:
-                        break
-                    if sent + len(chunk) > identity[2]:
-                        raise _error("AUDIO_INVALID", "输入音频在发送期间发生变动")
-                    await ws.send(chunk)
-                    sent += len(chunk)
-                    # Real-time pace: at most ~100ms PCM per chunk. Container
-                    # bytes may make the stream slightly slower, never faster.
-                    delay = sent / (rate * 2) - (asyncio.get_running_loop().time() - started)
-                    if delay > 0:
-                        await asyncio.sleep(delay)
-                if sent != identity[2] or _identity(stream) != identity:
-                    raise _error("AUDIO_INVALID", "输入音频被截断或在发送期间发生变动")
-                finished_sending.set()
+            with span(
+                "request",
+                adapter="qwen_asr_streaming",
+                model=model,
+                config_keys=sorted(parameters),
+                stage="stream",
+                protocol="websocket",
+                attempt=1,
+            ) as scope:
+                try:
+                    ws = await _NoRedirectConnect(
+                        endpoint,
+                        additional_headers={"Authorization": f"Bearer {api_key}"},
+                        compression=None,
+                        proxy=None,
+                        max_size=MAX_EVENT_BYTES,
+                        max_queue=4,
+                        write_limit=CHUNK_SIZE,
+                        close_timeout=CLOSE_TIMEOUT,
+                        open_timeout=None,
+                        logger=_PRIVATE_LOGGER,
+                    )
+                except InvalidStatus as error:
+                    scope.update(http_status=error.response.status_code)
+                    raise
+                scope.update(http_status=101)
+                emit("request.headers", protocol="websocket", http_status=101)
+                task_id = uuid4().hex
+                scope.update(upstream_task_id=task_id)
                 await ws.send(
                     json.dumps(
                         {
                             "header": {
-                                "action": "finish-task",
+                                "action": "run-task",
                                 "task_id": task_id,
                                 "streaming": "duplex",
                             },
-                            "payload": {"input": {}},
-                        }
+                            "payload": {
+                                "task_group": "audio",
+                                "task": "asr",
+                                "function": "recognition",
+                                "model": model,
+                                "parameters": {
+                                    **parameters,
+                                    "format": "wav",
+                                    "sample_rate": rate,
+                                    "language_hints": [language],
+                                },
+                                "input": {},
+                            },
+                        },
+                        ensure_ascii=False,
                     )
                 )
+                event, _ = await _event(ws, task_id)
+                emit(
+                    "asr.task_status", stage="stream", remote_status=event, upstream_task_id=task_id
+                )
+                if event != "task-started":
+                    raise _error("PROTOCOL_INVALID", "平台未确认识别任务开始")
+                finished_sending = asyncio.Event()
+                sentences = _Sentences(language)
 
-            async def receive():
-                while True:
-                    event, payload = await _event(ws, task_id)
-                    if event == "result-generated":
-                        output = payload.get("output")
-                        if not isinstance(output, dict):
-                            raise _error("PROTOCOL_INVALID", "平台未返回有效的识别输出")
-                        sentences.add(output.get("sentence"))
-                    elif event == "task-finished":
-                        if not finished_sending.is_set() or sentences.pending:
-                            raise _error("PROTOCOL_INVALID", "平台在音频或最终句子未完成时结束任务")
-                        return
-                    else:
-                        raise _error("PROTOCOL_INVALID", "平台返回了不支持的流式任务事件")
+                async def send():
+                    chunk_size = max(2, min(CHUNK_SIZE, (rate // 10) * 2))
+                    sent = 0
+                    started = asyncio.get_running_loop().time()
+                    while True:
+                        chunk = await _disk_call(_read_audio_chunk, stream, chunk_size, identity)
+                        if not chunk:
+                            break
+                        if sent + len(chunk) > identity[2]:
+                            raise _error("AUDIO_INVALID", "输入音频在发送期间发生变动")
+                        await ws.send(chunk)
+                        sent += len(chunk)
+                        counters["audio_bytes"] = sent
+                        scope.update(audio_bytes=sent)
+                        # Real-time pace: at most ~100ms PCM per chunk. Container
+                        # bytes may make the stream slightly slower, never faster.
+                        delay = sent / (rate * 2) - (asyncio.get_running_loop().time() - started)
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                    if sent != identity[2] or _identity(stream) != identity:
+                        raise _error("AUDIO_INVALID", "输入音频被截断或在发送期间发生变动")
+                    emit("asr.stream_sent", stage="stream", audio_bytes=sent)
+                    finished_sending.set()
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "header": {
+                                    "action": "finish-task",
+                                    "task_id": task_id,
+                                    "streaming": "duplex",
+                                },
+                                "payload": {"input": {}},
+                            }
+                        )
+                    )
 
-            tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
-            try:
-                await asyncio.gather(*tasks)
-            finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                for task in tasks:
-                    await _join(task)
-            if not sentences.final:
-                raise _error("RESULT_EMPTY", "平台未返回任何最终识别文本")
-            return Transcript(
-                project_id=project_id,
-                stage="raw",
-                language=language,
-                duration=duration,
-                segments=[sentences.final[key] for key in sorted(sentences.final)],
-                metadata={"provider": "qwen_asr_streaming", "model": model},
-            )
+                async def receive():
+                    while True:
+                        event, payload = await _event(ws, task_id)
+                        counters["response_count"] += 1
+                        scope.update(response_count=counters["response_count"])
+                        if event == "result-generated":
+                            output = payload.get("output")
+                            if not isinstance(output, dict):
+                                raise _error("PROTOCOL_INVALID", "平台未返回有效的识别输出")
+                            sentences.add(output.get("sentence"))
+                        elif event == "task-finished":
+                            emit(
+                                "asr.task_status",
+                                stage="stream",
+                                remote_status=event,
+                                upstream_task_id=task_id,
+                            )
+                            if not finished_sending.is_set() or sentences.pending:
+                                raise _error(
+                                    "PROTOCOL_INVALID", "平台在音频或最终句子未完成时结束任务"
+                                )
+                            return
+                        else:
+                            raise _error("PROTOCOL_INVALID", "平台返回了不支持的流式任务事件")
+
+                tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
+                try:
+                    await asyncio.gather(*tasks)
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    for task in tasks:
+                        await _join(task)
+                if not sentences.final:
+                    raise _error("RESULT_EMPTY", "平台未返回任何最终识别文本")
+                return Transcript(
+                    project_id=project_id,
+                    stage="raw",
+                    language=language,
+                    duration=duration,
+                    segments=[sentences.final[key] for key in sorted(sentences.final)],
+                    metadata={"provider": "qwen_asr_streaming", "model": model},
+                )
         finally:
+            emit(
+                "asr.stream_summary",
+                stage="stream",
+                call_id=scope.call_id if scope else None,
+                **counters,
+            )
             stream.close()
             if ws is not None:
                 cleanup = asyncio.create_task(_close(ws))
