@@ -8,7 +8,9 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest",
-    "test:watch": "vitest --watch"
+    "test:watch": "vitest --watch",
+    "dev:course": "vite --config vite.course.config.ts",
+    "build:course": "vue-tsc --noEmit && vite build --config vite.course.config.ts"
   },
   "dependencies": {
     "pinia": "^2.3.1",

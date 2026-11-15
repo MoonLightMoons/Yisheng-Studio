@@ -1,6 +1,6 @@
 # Java Web 课程版
 
-课程版在 `course/java-web` 分支的独立工作目录开发。第一阶段提供 Java 后端、真实 MySQL 和用户认证；原 Python/Vue 工作流保留作参考，目前尚未通过 Java API 调用。
+课程版在 `course/java-web` 分支的独立工作目录开发。教师已确认可以使用 Python：Java 管理认证、项目、素材、音频组、工作流发布和执行提交，Python 负责识别、翻译与实际调度，Vue 课程入口只访问 Java。职责及权限见[混合架构](java_python_architecture.md)。
 
 ## 工程和环境
 
@@ -16,7 +16,7 @@
 
 Knife4j 使用官方 `knife4j-openapi3-ui`，OpenAPI 由 springdoc 提供；旧 Knife4j starter 的增强类与当前 springdoc 存在二进制不兼容，不引入该 starter。
 
-`backend-java/pom.xml` 是独立 Maven 工程，不依赖 Python 或原前端构建。`database/001_user.sql` 保存用户表 DDL，使用 `CREATE TABLE IF NOT EXISTS`，不删除或重置原表。
+`backend-java/pom.xml` 是独立 Maven 工程，构建不依赖 Python 或前端；执行音频工作流时需要独立 Python 服务。`database/001_user.sql`、`002_business.sql` 分别保存认证与业务表，显式初始化，不删除或重置原表。
 
 本机服务分配如下，课程版启动工具不操作原 Python 服务：
 
@@ -30,7 +30,8 @@ Knife4j 使用官方 `knife4j-openapi3-ui`，OpenAPI 由 springdoc 提供；旧 
 | 持久卷 | `voicetransl-course-mysql-data` |
 | 开发数据库 / 用户 | `voicetransl_course` / `voicetransl_app` |
 | 测试数据库 / 用户 | `voicetransl_course_test` / `voicetransl_test` |
-| 后续课程前端允许来源 | `http://localhost:5181`、`http://127.0.0.1:5181` |
+| 课程前端 | `http://127.0.0.1:5181` |
+| Python 内部执行 | `http://127.0.0.1:8002`，只供 Java 调用 |
 
 数据库遵循用户指定的 `wslc-containers` 技能，通过 Windows PowerShell 的 `wslc` 配置。Java/Maven 继续在 Windows 运行，不使用容器构建 Java。工具验证容器名称、项目和工作目录标签、镜像、端口及数据卷身份，再进行启动、停止或初始化。不会管理其他项目的容器或卷。
 
@@ -110,10 +111,43 @@ Set-Location backend-java
 
 认证集成测试连接真实专用 MySQL 数据库，不使用 H2。一般测试事务回滚；并发测试只清理自身随机创建的测试用户。测试启动会核验数据库名和账号，误配开发库时直接失败。
 
-2026-11-15 验收：33 项 Java 测试全部通过，Maven 打包成功；打包 Jar 的真实 HTTP 注册/登录/鉴权、MySQL 停机 503 与恢复、数据库及 Java 重启后的账户持久化通过。ego-browser 原生操作验证 Knife4j 文档及发送请求；共享 IDEA 配置完成 XML 检查，尚未操作 IDEA 图形界面。源码候选和 Jar 均未发现本机秘密。
+2026-11-15 基础阶段验收：33 项 Java 测试全部通过，Maven 打包成功；打包 Jar 的真实 HTTP 注册/登录/鉴权、MySQL 停机 503 与恢复、数据库及 Java 重启后的账户持久化通过。ego-browser 原生操作验证 Knife4j 文档及发送请求；共享 IDEA 配置完成 XML 检查，尚未操作 IDEA 图形界面。源码候选和 Jar 均未发现本机秘密。
+
+同日混合平台阶段：Java 最终 40 项、Python 1225 项/7 跳过、前端 770 项通过，Java 打包和两种前端构建通过。真实 Java/Python/MySQL 验证了双音频 Agent 翻译、双语字幕 ZIP、权限、冻结版本、幂等提交、实际取消断连接及重启后 169 文件原字节保留；ego-browser 原生操作覆盖管理员编辑发布、普通用户上传/建组/运行/下载、只读画布、中英390px和115条日志分页。使用合成音频和本机假模型，未产生付费调用。完整范围见[验收规格](../spec/java-python-course-platform.md)。
 
 课程改动只提交在 `course/java-web`；Python `main` 工作目录和服务保持独立。不把 `.local/`、`target/`、IDEA 私有设置、数据库数据或运行日志提交。按独立可验收功能创建提交；完成课程阶段后再决定是否合并，不自动推送或改写历史。
 
-## 后续接入
+## 课程工作流启动
 
-下一阶段由 Java 管理项目、素材、权限和任务，先明确 HTTP 执行契约，再决定暂时调用 Python 执行层或逐步改写。业务 DTO 不直接依赖 Python 内部类和文件布局，便于后续替换执行器。本阶段不能视为整个音频工作流已 Java 化，也不代表课程教师已认可 Python 协作。
+配置执行服务并创建管理员（用户名显式提供，密码由工具安全读取）：
+
+```powershell
+& .\backend-java\tools\configure-executor.ps1
+& .\backend-java\tools\bootstrap-admin.ps1 -Username your_admin
+```
+
+`configure-executor.ps1` 在 `.local/` 创建匹配的内部令牌并保留现有秘密。`bootstrap-admin.ps1` 只创建新管理员，不提升已有普通账号。管理员没有默认密码。
+
+分别在三个 PowerShell 终端启动：
+
+```powershell
+# Python 执行服务，独立数据目录 backend-java/.local/executor-data
+& .\backend-java\tools\start-executor.ps1
+```
+
+```powershell
+# Java 业务服务；数据库须已启动并完成 001/002 初始化
+& .\backend-java\tools\start.ps1
+```
+
+```powershell
+Set-Location frontend
+$env:VOICETRANSL_DEV_BACKEND_PORT = '8080'
+npm.cmd run dev:course -- --host 127.0.0.1 --port 5181 --strictPort
+```
+
+管理员登录后在工作流库编辑、校验保存并发布。普通用户注册后创建自己的项目、上传音频及创建音频组，在运行页选择发布版本、绑定自己的组后执行。普通用户不能修改图、上下文、模型或密钥；管理员也不能自动读取其他用户项目。
+
+课程界面提供状态、取消、Agent 报告、日志、节点产物及 ZIP 下载。当前运行表单支持音频组和单音频绑定；历史语料选择、知识分支/版本等高级资源已有只读 API，但课程界面尚未接入选择器，包含这些资源的模板会明确禁用运行。独立 Python 版本保留原完整入口。业务 API 和内部协议分别见 [COURSE_API](../backend-java/COURSE_API.md)、[COURSE_INTERNAL_API](../backend/COURSE_INTERNAL_API.md)。
+
+课程 token 只保存在页面内存，刷新后重新登录。生产前端使用 `npm.cmd run build:course`，API 默认为同源 `/api/v1`；需要跨来源部署时显式配置 `VITE_COURSE_API_BASE_URL` 和 Java CORS。不要将内部执行令牌写入前端变量。

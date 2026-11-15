@@ -100,6 +100,14 @@ export interface WorkflowEdge {
   target_port: PortName
 }
 
+export interface WorkflowEditorService {
+  editable: boolean
+  capabilities: () => Promise<import('../workflow/capabilities').Capabilities>
+  load: () => Promise<WorkflowDocument>
+  save: (body: Record<string, unknown>) => Promise<WorkflowDocument>
+  validate: (graph: WorkflowDocumentInput) => Promise<{ valid: boolean; errors: WorkflowIssue[] }>
+}
+
 export interface WorkflowDocumentInput {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
@@ -476,6 +484,14 @@ export const useWorkflowStore = defineStore('workflow', () => {
     void locale.value
     return capabilities.value ? createNodeRegistry(capabilities.value) : null
   })
+  const editorService = ref<WorkflowEditorService | null>(null)
+  const canEditWorkflow = computed(() => !editorService.value || editorService.value.editable)
+  function setEditorService(service: WorkflowEditorService | null) {
+    stop()
+    credentials.forget()
+    capabilities.value = null
+    editorService.value = service ? markRaw(service) : null
+  }
   const projectId = ref<string | null>(null)
   const audioId = ref<string | null>(null)
   const document = ref<WorkflowDocument | null>(null)
@@ -547,7 +563,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   const selectedNode = computed(() => draft.value.nodes.find((node) => node.id === selectedNodeId.value) || null)
   const activeRun = computed(() => run.value && ['pending', 'running', 'cancelling'].includes(run.value.status))
   const activeSingleRun = computed(() => !!activeRun.value && !run.value?.batch_id)
-  const editLocked = computed(() => stopped.value || loading.value || capabilitiesLoading.value || saving.value || validating.value
+  const editLocked = computed(() => !canEditWorkflow.value || stopped.value || loading.value || capabilitiesLoading.value || saving.value || validating.value
     || resourceUploading.value || actionLoading.value || activeSingleRun.value || !registry.value)
   const canUndo = computed(() => !editLocked.value && !transaction.value && undoSteps.value.length > 0)
   const canRedo = computed(() => !editLocked.value && !transaction.value && redoSteps.value.length > 0)
@@ -710,6 +726,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   function setDraft(value: WorkflowDocumentInput) {
+    if (!canEditWorkflow.value) return
     if (editLocked.value) return
     const before = editorSnapshot()
     assignDraft(value)
@@ -736,6 +753,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   function setCleanBaseline(value: WorkflowDocumentInput) {
+    if (!canEditWorkflow.value) return
     assignDraft(value)
     savedSignature.value = executionSignature(value, registry.value || undefined)
     savedLayoutSignature.value = layoutSignature(value)
@@ -752,7 +770,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
 
   async function validate(): Promise<WorkflowIssue[]> {
     const { id, audioId: aid } = currentKey()
-    if (!id || stopped.value || loading.value || saving.value || validating.value || resourceUploading.value || actionLoading.value || activeSingleRun.value || transaction.value) return []
+    if (!canEditWorkflow.value || !id || stopped.value || loading.value || saving.value || validating.value || resourceUploading.value || actionLoading.value || activeSingleRun.value || transaction.value) return []
     const localIssues = localConfigIssues()
     if (localIssues.length) return localIssues
     const token = sessionGeneration
@@ -761,7 +779,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     errorState.set('')
     const draftSnapshot = cloneDocument(draft.value)
     try {
-      const response = await fetch(endpoint(projectPath(id) + '/validate'), {
+      const response = editorService.value ? new Response(JSON.stringify(await editorService.value.validate(draftSnapshot))) : await fetch(endpoint(projectPath(id) + '/validate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(draftSnapshot),
@@ -789,7 +807,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     capabilitiesErrorState.set('')
     capabilitiesFailure = undefined
     try {
-      const value = await fetchCapabilities()
+      const value = editorService.value ? await editorService.value.capabilities() : await fetchCapabilities()
       if (stopped.value) return
       capabilities.value = value
     } catch (reason) {
@@ -804,7 +822,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     capabilityRefreshController?.abort()
     const controller = new AbortController()
     capabilityRefreshController = controller
-    const value = await fetchCapabilities(controller.signal)
+    const value = editorService.value ? await editorService.value.capabilities() : await fetchCapabilities(controller.signal)
     if (sequence === capabilityRefreshSequence) {
       capabilities.value = value
       capabilitiesErrorState.set('')
@@ -841,9 +859,9 @@ export const useWorkflowStore = defineStore('workflow', () => {
       await loadCapabilities()
       if (!isCurrent(id, aid, token)) return
       if (!capabilities.value || !registry.value) throw capabilitiesFailure || message('workflow.capStopLoad')
-      if (supportsWorkflowFeatures(capabilities.value.schemaVersion)) await loadSettings()
+      if (!editorService.value && supportsWorkflowFeatures(capabilities.value.schemaVersion)) await loadSettings()
       if (!isCurrent(id, aid, token)) return
-      const response = await fetch(endpoint(projectPath(id)))
+      const response = editorService.value ? new Response(JSON.stringify(await editorService.value.load())) : await fetch(endpoint(projectPath(id)))
       if (!response.ok) throw await readApiError(response)
       const value = readWorkflow(await readJson(response, 'workflow.invalidWorkflow'))
       if (!isCurrent(id, aid, token)) return
@@ -854,7 +872,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
       setSelection(draft.value.nodes[0] ? [draft.value.nodes[0].id] : [])
       zoom.value = 1
       pan.value = { x: 0, y: 0 }
-      void loadHistory(id, aid)
+      if (!editorService.value) void loadHistory(id, aid)
     } catch (reason) {
       if (isCurrent(id, aid, token)) errorState.set(reason instanceof Error ? reason : message('workflow.apiUnavailable'))
     } finally {
@@ -864,7 +882,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
 
   async function save() {
     const { id, audioId: aid } = currentKey()
-    if (!id || !document.value || stopped.value || saving.value || loading.value || validating.value || resourceUploading.value || actionLoading.value || activeSingleRun.value || transaction.value) return null
+    if (!canEditWorkflow.value || !id || !document.value || stopped.value || saving.value || loading.value || validating.value || resourceUploading.value || actionLoading.value || activeSingleRun.value || transaction.value) return null
     closeHistoryGroup()
     const token = sessionGeneration
     if (localConfigIssues().length) return null
@@ -878,7 +896,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     errorState.set('')
     noticeState.set('')
     try {
-      const response = await fetch(endpoint(projectPath(id)), {
+      const response = editorService.value ? new Response(JSON.stringify(await editorService.value.save(requestBody))) : await fetch(endpoint(projectPath(id)), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestBody),
@@ -962,6 +980,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function startRun(rerun?: { audioId: string; sourceRunId: string; fromNodeId: string; requestId: string; revision: number }) {
+    if (editorService.value) return
     if (invalidNodeConfig.value) { errorState.set(message('batch.invalidGraph')); return null }
     if (!rerun && boundAudioIds.value && boundAudioIds.value.length !== 1) { errorState.set(message(boundAudioIds.value.length ? 'batch.multiRequiresBatch' : 'batch.empty')); return null }
     if (batchSubmitting.value) { errorState.set(message('batch.busy')); return null }
@@ -1008,6 +1027,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function cancelRun() {
+    if (editorService.value) return
     const { id, audioId: aid } = currentKey()
     const runId = run.value?.id
     if (!id || !aid || !runId || stopped.value || cancelling.value) return
@@ -1043,6 +1063,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function loadHistory(id = projectId.value, aid = audioId.value) {
+    if (editorService.value) return
     if (!id || !aid || stopped.value || historyLoading.value) return
     const token = sessionGeneration
     const sequence = ++historySequence
@@ -1069,6 +1090,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function loadRun(runId: string) {
+    if (editorService.value) return
     const { id, audioId: aid } = currentKey()
     if (!id || !aid || stopped.value) return
     if (activeRun.value && run.value?.id !== runId) {
@@ -1098,6 +1120,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function loadOutputs(id: string, aid: string, runId: string, token = sessionGeneration) {
+    if (editorService.value) return
     if (!isCurrent(id, aid, token)) return
     const sequence = ++outputSequence
     const current = run.value
@@ -1172,6 +1195,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function downloadArtifact(nodeId: string) {
+    if (editorService.value) return
     const record = run.value?.nodes.find((node) => node.node_id === nodeId)
     if (!record || record.status !== 'completed' || !record.artifact) {
       errorState.set(record?.status === 'completed' ? message('workflow.noArtifact') : message('workflow.nodeIncomplete'))
@@ -1206,7 +1230,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   function addNode(type: NodeType, position?: WorkflowNode['position']) {
     if (editLocked.value || !registry.value) return
     if (position && (!Number.isFinite(position.x) || !Number.isFinite(position.y))) { errorState.set(message('workflow.nodePlacementFailed')); return }
-    if (supportsWorkflowFeatures(capabilities.value?.schemaVersion) && !settingsCache.value) { errorState.set(message('settings.unavailable')); return }
+    if (!editorService.value && supportsWorkflowFeatures(capabilities.value?.schemaVersion) && !settingsCache.value) { errorState.set(message('settings.unavailable')); return }
     const nodes = draft.value.nodes
     const definition = registry.value.kind(type)
     if (!definition) { errorState.set(message('workflow.unregisteredType', { p0: type })); return }
@@ -1224,14 +1248,14 @@ export const useWorkflowStore = defineStore('workflow', () => {
     const node: WorkflowNode = {
       id,
       type,
-      config: { ...registry.value.createDefaultConfig(type, true), ...(supportsWorkflowFeatures(capabilities.value?.schemaVersion) ? JSON.parse(JSON.stringify(settingsCache.value?.node_defaults[type]?.config || {})) : {}) },
+      config: { ...registry.value.createDefaultConfig(type, true), ...(!editorService.value && supportsWorkflowFeatures(capabilities.value?.schemaVersion) ? JSON.parse(JSON.stringify(settingsCache.value?.node_defaults[type]?.config || {})) : {}) },
       position: placed,
     }
     const before = editorSnapshot()
     draft.value.nodes = [...nodes, node]
     draft.value.edges = [...draft.value.edges]
     selectNode(id)
-    const defaultToken = supportsWorkflowFeatures(capabilities.value?.schemaVersion) ? settingsCache.value?.node_defaults[type]?.credential_version : null
+    const defaultToken = !editorService.value && supportsWorkflowFeatures(capabilities.value?.schemaVersion) ? settingsCache.value?.node_defaults[type]?.credential_version : null
     if (defaultToken) credentials.useDefault(id, defaultToken)
     recordEdit(before, undefined, id)
   }
@@ -1444,7 +1468,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   return {
-    credentialContext, credentialPending, invalidNodeConfig,
+    editorService, canEditWorkflow, setEditorService, credentialContext, credentialPending, invalidNodeConfig,
     capabilities, capabilitiesError, capabilitiesLoading, refreshCapabilities, registry, projectId, audioId, document, draft, loading, saving, validating, starting, cancelling, resourceUploading, batchSubmitting, batchRunning, actionLoading, error, notice,
     validationIssues, selectedNodeId, selectedNodeIds, selectedNode, currentOutputNode, activeRunId, run, activeRun, activeSingleRun,
     history, historyLoading, historyError, runLoading, runError, outputs, outputChecks, runOutputs, zoom, pan, dirty, boundAudioId, boundAudioIds, setAudioContext,

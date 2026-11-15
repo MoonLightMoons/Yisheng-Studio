@@ -50,7 +50,7 @@ public class SecurityConfiguration {
         }
         CorsConfiguration cors = new CorsConfiguration();
         cors.setAllowedOrigins(allowed);
-        cors.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+        cors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         cors.setAllowCredentials(false);
         cors.setMaxAge(3600L);
@@ -83,7 +83,13 @@ public class SecurityConfiguration {
                 .exceptionHandling(config -> config.authenticationEntryPoint((request, response, error) -> errors.unauthorized(response))
                         .accessDeniedHandler((request, response, error) -> errors.forbidden(response)))
                 .authorizeHttpRequests(config -> config
+                        // The REQUEST dispatch already authenticated and checked resource ownership.
+                        // StreamingResponseBody resumes with no stateless JWT context on ASYNC dispatch.
+                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST,"/api/v1/workflows","/api/v1/workflows/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT,"/api/v1/workflows/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE,"/api/v1/workflows/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/health", "/doc.html", "/v3/api-docs", "/v3/api-docs/**",
                                 "/swagger-ui/**", "/swagger-ui.html", "/webjars/**", "/error").permitAll()
                         .anyRequest().authenticated())

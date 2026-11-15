@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import AnyHttpUrl, BaseModel, Field, field_validator
+from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, field_validator
 
 _ORIGIN_PORT = (
     r"(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
@@ -12,6 +12,8 @@ LOOPBACK_ORIGIN_REGEX = rf"https?://(?:(?i:localhost)|127\.0\.0\.1|\[::1\])(?::{
 
 
 class AppSettings(BaseModel):
+    model_config = {"hide_input_in_errors": True}
+    internal_token: SecretStr | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     data_dir: Path = Path("./data")
@@ -24,6 +26,17 @@ class AppSettings(BaseModel):
     mock_delay_ms: int = Field(default=500, ge=0)
     log_level: str = "INFO"
     cors_origins: list[str] = Field(default_factory=list)
+
+    @field_validator("internal_token")
+    @classmethod
+    def validate_internal_token(cls, value):
+        if value is not None:
+            secret = value.get_secret_value()
+            if len(secret) < 32 or any(ord(c) < 33 or ord(c) > 126 for c in secret):
+                raise ValueError(
+                    "internal token must contain at least 32 printable ASCII characters"
+                )
+        return value
 
     @field_validator("cors_origins")
     @classmethod
@@ -96,6 +109,7 @@ def load_settings(config_path: str | Path | None = None) -> AppSettings:
         "cors_origins": app.get("cors_origins", defaults.cors_origins),
     }
     env_overrides = {
+        "internal_token": ("VOICETRANSL_INTERNAL_TOKEN", str),
         "data_dir": ("VOICETRANSL_DATA_DIR", str),
         "host": ("VOICETRANSL_HOST", str),
         "port": ("VOICETRANSL_PORT", int),

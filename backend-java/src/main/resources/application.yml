@@ -7,6 +7,10 @@ server:
     include-binding-errors: never
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 256MB
+      max-request-size: 257MB
   application:
     name: voicetransl-java-backend
   datasource:
@@ -27,6 +31,11 @@ spring:
     time-zone: UTC
 
 app:
+  executor:
+    url: ${VOICETRANSL_EXECUTOR_URL:http://127.0.0.1:8002}
+    token: ${VOICETRANSL_INTERNAL_TOKEN:}
+  storage:
+    root: ${VOICETRANSL_ASSET_ROOT:.local/assets}
   jwt:
     secret: ${VOICETRANSL_JWT_SECRET:}
     issuer: voicetransl-course

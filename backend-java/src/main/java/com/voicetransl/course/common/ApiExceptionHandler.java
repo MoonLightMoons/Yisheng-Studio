@@ -14,13 +14,19 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class ApiExceptionHandler {
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ApiResponse<Void>> application(ApiException error) {
-        return ResponseEntity.status(error.status()).body(ApiResponse.error(error.code(), error.getMessage()));
+        return ResponseEntity.status(error.status()).body(ApiResponse.error(error.code(), error.getMessage(),error.details()));
     }
 
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
-            ConstraintViolationException.class})
+            ConstraintViolationException.class,org.springframework.web.bind.MissingServletRequestParameterException.class,
+            org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
     ResponseEntity<ApiResponse<Void>> invalid(Exception ignored) {
         return ResponseEntity.badRequest().body(ApiResponse.error("VALIDATION_ERROR", "请求字段或格式无效"));
+    }
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiResponse<Void>> tooLarge(Exception ignored) {
+        return ResponseEntity.status(413).body(ApiResponse.error("UPLOAD_TOO_LARGE","文件超过256MiB"));
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

@@ -77,3 +77,4 @@ server.port=8080
 "@
 }
 Write-Host 'Missing local configuration files created. Existing files and secrets retained. No database or service was changed.'
+& (Join-Path $PSScriptRoot 'configure-executor.ps1')

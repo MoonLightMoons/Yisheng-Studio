@@ -52,7 +52,10 @@ if ($Action -eq 'Start') {
     return
 }
 if ($container.State.Status -ne 'running') { throw 'Course MySQL must be running before explicit schema initialization.' }
-$schema = Get-Content -LiteralPath (Join-Path $script:CourseWorkspace 'database/001_user.sql') -Raw
+$schema = @('001_user.sql', '002_business.sql') | ForEach-Object {
+    Get-Content -LiteralPath (Join-Path $script:CourseWorkspace "database/$_") -Raw
+}
+$schema = $schema -join "`n"
 foreach ($database in @('voicetransl_course', 'voicetransl_course_test')) {
     # Credentials expand only inside the verified container; no password is in argv.
     $sql = "USE $database;`n$schema"

@@ -2,7 +2,7 @@
 
 
 
-**Java Web 课程分支：** 本工作目录的 Java 工程位于 [`backend-java/pom.xml`](backend-java/pom.xml)，提供 Spring Boot、MySQL、JWT/BCrypt 认证与 Knife4j。数据库使用 wslc 独立容器。IDEA 导入、配置和启动见[课程版说明](docs/java_web.md)。以下介绍保留的 Python/Vue 工作流参考实现。
+**Java Web 课程分支：** Java 21 / Spring Boot / MySQL 管理用户、项目、素材、音频组和发布工作流，Python 保留 ASR、Agent 及执行器。管理员编辑并发布工作流，普通用户只选择版本、绑定自己的素材并运行。Vue 课程入口提供 JWT 登录、状态、日志与字幕下载。数据库使用 wslc 独立容器。IDEA、启动及当前范围见[课程版说明](docs/java_web.md)和[混合架构](docs/java_python_architecture.md)。以下介绍复用的 Python/Vue 能力；课程 UI 的高级语料/知识选择尚未接入。
 
 VoiceTransl 正在构建一个可视化音频节点工作流：像 ComfyUI 一样连接节点、独立配置各节点，并为每次运行保存不可变快照。
 

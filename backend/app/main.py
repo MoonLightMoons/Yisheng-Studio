@@ -13,6 +13,7 @@ from starlette.middleware.cors import CORSMiddleware
 from .api.audio_groups import router as audio_groups_router
 from .api.batches import router as batches_router
 from .api.capabilities import router as capabilities_router
+from .api.course import router as course_router
 from .api.knowledge import router as knowledge_router
 from .api.routes import router
 from .api.settings import router as settings_router
@@ -20,6 +21,7 @@ from .api.workflow import router as workflow_router
 from .application import EventBus, JobManager
 from .application.batch_manager import BatchManager
 from .config import LOOPBACK_ORIGIN_REGEX, load_settings
+from .course_auth import CourseAuthMiddleware
 from .domain.schema import SchemaVersionError, document_version
 from .logging_utils import configure_logging, log_exception_metadata
 from .storage import FileSystemProjectStore
@@ -186,6 +188,11 @@ def create_app(data_dir=None):
     app.include_router(batches_router)
     app.include_router(settings_router)
     app.include_router(audio_groups_router)
+    app.include_router(course_router)
+    app.add_middleware(
+        CourseAuthMiddleware,
+        token=settings.internal_token.get_secret_value() if settings.internal_token else None,
+    )
     return app
 
 

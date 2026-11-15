@@ -11,7 +11,7 @@ import {
   executionSignature, sourceScopeLabel, frozenSourceGroup,
   nodeLabel as registeredNodeLabel,
   useWorkflowStore,
-  type WorkflowNode, type WorkflowEdge,
+  type WorkflowNode, type WorkflowEdge, type WorkflowEditorService,
 } from '../stores/workflow'
 
 import { visibleViewport } from '../workflow/visibleViewport'
@@ -38,7 +38,7 @@ import { debugMode, skipNodeDeleteConfirmation } from '../composables/editorPref
 import { isNodeVisible } from '../workflow/nodeCategories'
 
 const clipId = useId()
-const props = defineProps<{ projectId: string; audioId: string | null; audioName: string; project?: Project; audios?: readonly Audio[] }>()
+const props = defineProps<{ projectId: string; audioId: string | null; audioName: string; project?: Project; audios?: readonly Audio[]; editorService?: WorkflowEditorService }>()
 const rerunModalOpen = ref(false)
 const libraryWorld = ref<{ x: number; y: number } | null>(null)
 const libraryAddError = ref('')
@@ -53,6 +53,7 @@ provide(workflowExecutionKey, { reason: batch.startReason, start: runWorkflow })
 const resourceUploads = ref<Record<string, boolean>>({})
 const resourceBusy = computed(() => Object.values(resourceUploads.value).some(Boolean))
 const store = useWorkflowStore()
+if (props.editorService) store.setEditorService(props.editorService)
 watch(() => resourceBusy.value || batch.manifest.uploading.value, (busy) => { store.resourceUploading = busy }, { flush: 'sync' })
 const canvas = ref<HTMLDivElement | null>(null)
 const stage = ref<SVGSVGElement | null>(null)
@@ -79,13 +80,13 @@ const editMenuOpen = ref(false)
 const editMenuElement = ref<HTMLElement | null>(null)
 const editMenuButton = ref<HTMLButtonElement | null>(null)
 let pendingClose: (() => void) | null = null
-const controlsLocked = computed(() => store.saving || store.validating || store.activeSingleRun || store.actionLoading || store.resourceUploading || resourceBusy.value)
+const controlsLocked = computed(() => !store.canEditWorkflow || store.saving || store.validating || store.activeSingleRun || store.actionLoading || store.resourceUploading || resourceBusy.value)
 const hasResultBindings = computed(() => store.draft.nodes.some(node => !!store.registry?.kind(node.type)?.resultInput))
 const canValidateAndSave = computed(() => (store.dirty || hasResultBindings.value) && !controlsLocked.value && !rerunModalOpen.value && !libraryWorld.value && !store.loading && !drag.value && !resizing.value && !readingImport.value && !pendingImport.value)
 const commands = useEditorCommands(store, {
   stage,
   context: () => JSON.stringify([props.projectId, props.audioId, store.projectId, store.audioId]),
-  blocked: () => !!libraryWorld.value || controlsLocked.value || store.loading || !!activePanel.value || discardPrompt.value || rerunModalOpen.value,
+  blocked: () => !store.canEditWorkflow || !!libraryWorld.value || controlsLocked.value || store.loading || !!activePanel.value || discardPrompt.value || rerunModalOpen.value,
   pastePoint: () => {
     const viewport = availableViewport()
     return viewport ? canvasPoint({ clientX: viewport.bounds.left + viewport.x + viewport.width / 2, clientY: viewport.bounds.top + viewport.y + viewport.height / 2 } as PointerEvent) : undefined
@@ -611,7 +612,7 @@ function onNodeClick(event: MouseEvent, node: WorkflowNode) {
 }
 
 function onPointerMove(event: PointerEvent) {
-  if (controlsLocked.value || (gesturePointerId.value !== null && gesturePointerId.value !== event.pointerId)) return
+  if ((controlsLocked.value && !panning.value) || (gesturePointerId.value !== null && gesturePointerId.value !== event.pointerId)) return
   if (resizing.value) {
     const point = canvasPoint(event)
     const resize = resizing.value
@@ -665,11 +666,11 @@ const marqueeBounds = computed(() => marquee.value ? {
 } : null)
 
 function startPan(event: PointerEvent) {
-  if ((event.target as Element).closest('.workflow-node') || event.button !== 0 || editingBlocked.value || event.isPrimary === false) return
+  if ((event.target as Element).closest('.workflow-node') || event.button !== 0 || (!props.editorService && editingBlocked.value) || event.isPrimary === false) return
   event.preventDefault()
   clearGestures()
   stage.value?.focus()
-  if (event.shiftKey) { const point = canvasPoint(event); marquee.value = { start: point, end: point } }
+  if (event.shiftKey && store.canEditWorkflow) { const point = canvasPoint(event); marquee.value = { start: point, end: point } }
   else panning.value = { startX: event.clientX, startY: event.clientY, x: store.pan.x, y: store.pan.y, moved: false }
   beginPointer(event, true)
 }
@@ -775,6 +776,7 @@ async function validateAndSave() {
 }
 
 async function runWorkflow(nodeId?: string) {
+  if (props.editorService) return
   if (batch.reason(nodeId)) return
   const result = await batch.start(nodeId)
   if (!result && batch.batches.error.value) store.setError(new Error(batch.batches.error.value))
@@ -783,7 +785,7 @@ async function runWorkflow(nodeId?: string) {
   return result
 }
 function closeMedia() { mediaOpen.value = false; void nextTick(() => { if (!mediaOpen.value && !mediaSuspended.value) toolbar.value?.querySelector<HTMLButtonElement>('[data-project-media-open]')?.focus({ preventScroll: true }) }) }
-function openMedia() { if (controlsLocked.value) return; activePanel.value = null; mediaMounted.value = true; mediaOpen.value = true; void nextTick(() => { if (mediaOpen.value && !mediaSuspended.value) toolbar.value?.parentElement?.querySelector<HTMLButtonElement>('[data-media-close]')?.focus({ preventScroll: true }) }); void media.refresh(); if (!batch.manifest.policy.value) void batch.manifest.loadPolicy() }
+function openMedia() { if (props.editorService || controlsLocked.value) return; activePanel.value = null; mediaMounted.value = true; mediaOpen.value = true; void nextTick(() => { if (mediaOpen.value && !mediaSuspended.value) toolbar.value?.parentElement?.querySelector<HTMLButtonElement>('[data-media-close]')?.focus({ preventScroll: true }) }); void media.refresh(); if (!batch.manifest.policy.value) void batch.manifest.loadPolicy() }
 function updateGroupText(node: WorkflowNode, groupId: string, selections: unknown[]) {
   const descriptor = kind(node)?.resultInput
   if (controlsLocked.value || !descriptor) return
@@ -812,6 +814,7 @@ function legacyResource(node: WorkflowNode) {
   return typeof id === 'string' && id ? props.audios?.find(audio => audio.id === id)?.source.original_name || id : t('workflow.resourceContext')
 }
 watch(() => JSON.stringify(store.draft.nodes.map(node => { const key = groupKey(node); return key ? node.config[key] : null })), () => {
+  if (props.editorService) return
   for (const node of store.draft.nodes) { const key = groupKey(node), id = key ? node.config[key] : null; if (typeof id === 'string' && id && !media.groups.value[id]) void media.loadGroup(id) }
 })
 async function openBatchRun(audioId: string, runId: string) {
@@ -916,8 +919,7 @@ defineExpose({ requestClose, needsLeaveConfirmation: () => store.dirty || batch.
 
 onMounted(() => {
   void store.load(props.projectId, props.audioId)
-  void batch.batches.refreshActivity()
-  void media.loadGroups(0)
+  if (!props.editorService) { void batch.batches.refreshActivity(); void media.loadGroups(0) }
   void document.fonts?.ready.then(scheduleMeasurement)
   document.fonts?.addEventListener?.('loadingdone', scheduleMeasurement)
   window.addEventListener('pointerdown', outsideMenu, true)
@@ -936,6 +938,7 @@ onUnmounted(() => {
   mutationObserver?.disconnect(); resizeObserver?.disconnect()
   store.resourceUploading = false
   store.stop()
+  if (props.editorService) store.setEditorService(null)
   pendingClose = null
   clearGestures()
   window.removeEventListener('pointerdown', outsideMenu, true)
@@ -953,7 +956,7 @@ onUnmounted(() => {
     <div ref="toolbar" class="workflow-toolbar" role="toolbar" :aria-label="t('workflow.toolbar')">
       <div class="workflow-workspace-header"><slot name="workspace-header" /></div>
       <div class="workflow-toolbar-actions">
-        <button type="button" class="secondary-button compact-button" data-project-media-open aria-controls="project-media-sidebar" :aria-expanded="mediaOpen && !mediaSuspended" :disabled="controlsLocked || !store.document" @click="openMedia">{{ t('media.title') }}</button>
+        <button type="button" class="secondary-button compact-button" v-if="!editorService" data-project-media-open aria-controls="project-media-sidebar" :aria-expanded="mediaOpen && !mediaSuspended" :disabled="controlsLocked || !store.document" @click="openMedia">{{ t('media.title') }}</button>
         <div class="editor-menu-anchor">
           <button ref="editMenuButton" class="secondary-button compact-button" type="button" data-editor-menu aria-haspopup="menu" :aria-expanded="editMenuOpen" :disabled="editingBlocked" @click="toggleEditMenu">{{ t('workflow.editorMenu') }} ▾</button>
           <div v-if="editMenuOpen" ref="editMenuElement" class="editor-command-menu" role="menu" :aria-label="t('workflow.editorMenu')" @keydown="editorMenuKey" @pointerdown.stop>
@@ -964,14 +967,14 @@ onUnmounted(() => {
         <button class="secondary-button compact-button" type="button" data-add-node :disabled="editingBlocked" @click="openAddMenu">＋ {{ t('workflow.addNode') }}</button>
         <button class="secondary-button compact-button" type="button" :disabled="!canValidateAndSave" @click="validateAndSave">{{ store.saving ? t('workflow.saving') : store.validating ? t('workflow.validating') : t('workflow.validateAndSave') }}</button>
         <span class="workflow-save-state" role="status">{{ !store.document ? t(initialLoadFailed ? 'workflow.loadFailed' : 'workflow.loading') : store.dirty ? t('workflow.unsaved') : t('workflow.synced') }}</span>
-        <button class="primary-button compact-button" type="button" data-run-workflow :disabled="!!batch.startReason.value" :title="batch.startReason.value || t('media.runCanvas')" @click="runWorkflow()">{{ t('media.runCanvas') }}</button>
+        <button class="primary-button compact-button" type="button" v-if="!editorService" data-run-workflow :disabled="!!batch.startReason.value" :title="batch.startReason.value || t('media.runCanvas')" @click="runWorkflow()">{{ t('media.runCanvas') }}</button>
         <button class="secondary-button compact-button" type="button" :aria-label="t('workflow.zoomOut')" :disabled="store.zoom <= minZoom" @click="setZoom(store.zoom - .1)">−</button>
         <span class="zoom-value" aria-live="polite">{{ percentLabel(store.zoom) }}</span>
         <button class="secondary-button compact-button" type="button" :aria-label="t('workflow.zoomIn')" :disabled="store.zoom >= 1.8" @click="setZoom(store.zoom + .1)">+</button>
         <button class="secondary-button compact-button" type="button" @click="fitCanvas">{{ t('workflow.fit') }}</button>
         <button class="secondary-button compact-button" type="button" @click="store.pan = { x: 0, y: 0 }">{{ t('workflow.resetView') }}</button>
-        <button v-for="panel in (['run', 'artifacts', 'logs'] as const)" :key="panel" class="secondary-button compact-button" type="button" :data-open-panel="panel" :aria-expanded="activePanel === panel" :disabled="rerunModalOpen" @click="activePanel = panel">{{ t(`workflow.${panel === 'run' ? 'panelRun' : panel === 'artifacts' ? 'panelArtifacts' : 'panelLogs'}`) }}</button>
-        <button class="secondary-button compact-button" type="button" data-open-panel="batch" :aria-expanded="activePanel === 'batch'" :disabled="rerunModalOpen" @click="activePanel = 'batch'">{{ t('batch.title') }}</button>
+        <button v-if="!editorService" v-for="panel in (['run', 'artifacts', 'logs'] as const)" :key="panel" class="secondary-button compact-button" type="button" :data-open-panel="panel" :aria-expanded="activePanel === panel" :disabled="rerunModalOpen" @click="activePanel = panel">{{ t(`workflow.${panel === 'run' ? 'panelRun' : panel === 'artifacts' ? 'panelArtifacts' : 'panelLogs'}`) }}</button>
+        <button class="secondary-button compact-button" type="button" v-if="!editorService" data-open-panel="batch" :aria-expanded="activePanel === 'batch'" :disabled="rerunModalOpen" @click="activePanel = 'batch'">{{ t('batch.title') }}</button>
       </div>
     </div>
     <div v-if="store.capabilitiesError || store.error" class="alert node-workflow-alert" role="alert"><span class="alert-symbol" aria-hidden="true">!</span><strong v-if="initialLoadFailed">{{ t('workflow.loadFailed') }}</strong><span>{{ store.capabilitiesError || store.error }}</span><button v-if="!store.capabilitiesError && !initialLoadFailed" type="button" :aria-label="t('workflow.closeAlert')" @click="store.error = ''">×</button><button v-if="store.capabilitiesError" class="secondary-button compact-button" type="button" data-retry-capabilities :disabled="retryingLoad || store.loading" @click="reloadCapabilities">{{ t('workflow.retryCapabilities') }}</button><button v-else-if="initialLoadFailed" class="secondary-button compact-button" type="button" data-retry-workflow :disabled="retryingLoad || store.loading" @click="retryWorkflowLoad">{{ t('workflow.retryLoad') }}</button></div>
@@ -1021,9 +1024,9 @@ onUnmounted(() => {
                 <foreignObject v-if="registry && (hasConfigFields(node) || kind(node)?.resourceInput || kind(node)?.memoryInput || kind(node)?.resultInput || kind(node)?.preview)" v-show="fieldsHeight(node) || kind(node)?.resourceInput || kind(node)?.memoryInput || kind(node)?.resultInput || kind(node)?.preview" @focusin="store.selectNode(node.id)" x="8" :y="fieldsY(node)" :width="nodeWidth(node) - 16" :height="nodeHeight(node) - fieldsY(node) - WORKFLOW_NODE_BODY_BOTTOM">
                   <div class="node-body" :style="bodyStyle(node)">
                     <div v-if="hasConfigFields(node)" v-show="fieldsHeight(node)" class="node-body-fields" @focusout="store.closeHistoryGroup"><NodeConfigFields :node="node" :registry="registry" :edges="store.draft.edges" :port-description="port => inputPortDescription(node, port)" :locked="editingBlocked" @update="editNode(node, $event)" @socket-start="(port, event) => startConnection(node, 'input', port, event)" @socket-end="finishConnection" @socket-cancel="cancelConnection" /></div>
-                    <div v-if="kind(node)?.memoryInput" class="node-body-resource"><NodeKnowledgeInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.memoryInput!.groupKey]" :branch-id="node.config[kind(node)!.memoryInput!.branchKey]" :version-id="node.config[kind(node)!.memoryInput!.versionKey]" :locked="controlsLocked" @update="(groupId, branchId, versionId) => editNode(node, { ...node.config, [kind(node)!.memoryInput!.groupKey]: groupId, [kind(node)!.memoryInput!.branchKey]: branchId, [kind(node)!.memoryInput!.versionKey]: versionId })" /></div>
-                    <div v-if="kind(node)?.resultInput" class="node-body-resource"><NodeGroupTextInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.resultInput!.groupKey]" :selections="node.config[kind(node)!.resultInput!.selectionKey]" :locked="controlsLocked" @update="(groupId, selections) => updateGroupText(node, groupId, selections)" /></div>
-                    <div v-if="kind(node)?.resourceInput" class="node-body-resource">
+                    <div v-if="!editorService && kind(node)?.memoryInput" class="node-body-resource"><NodeKnowledgeInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.memoryInput!.groupKey]" :branch-id="node.config[kind(node)!.memoryInput!.branchKey]" :version-id="node.config[kind(node)!.memoryInput!.versionKey]" :locked="controlsLocked" @update="(groupId, branchId, versionId) => editNode(node, { ...node.config, [kind(node)!.memoryInput!.groupKey]: groupId, [kind(node)!.memoryInput!.branchKey]: branchId, [kind(node)!.memoryInput!.versionKey]: versionId })" /></div>
+                    <div v-if="!editorService && kind(node)?.resultInput" class="node-body-resource"><NodeGroupTextInput :project-id="projectId" :groups="media.summaries.value" :group-id="node.config[kind(node)!.resultInput!.groupKey]" :selections="node.config[kind(node)!.resultInput!.selectionKey]" :locked="controlsLocked" @update="(groupId, selections) => updateGroupText(node, groupId, selections)" /></div>
+                    <div v-if="!editorService && kind(node)?.resourceInput" class="node-body-resource">
                       <NodeGroupInput v-if="groupKey(node)" :value="node.config[groupKey(node)!]" :groups="media.summaries.value" :details="media.groups.value" :error="media.groupErrors.value[String(node.config[groupKey(node)!] || '')]" :legacy="legacyResource(node)" :source="!!kind(node)?.isSource" :locked="controlsLocked" :run-reason="batch.reason(node.id)" @bind="bindGroup(node, $event)" @manage="openMedia" @run="runWorkflow(node.id)" />
                       <NodeAudioCollection v-else-if="batch.collection.node.value?.id === node.id" :project-id="projectId" :audios="audios || []" :source-language="project?.source_language || project?.source?.language || ''" :value="node.config[kind(node)!.resourceInput!.configKey]" :locked="controlsLocked" :resource-type="kind(node)!.resourceInput!.resourceType" :manifest="batch.manifest" :mode="batch.collection.mode.value" @mode="batch.collection.setMode($event)" @bind="bindResource(node, $event)" @uploaded="uploadedResource(node, $event)" @busy="resourceUploads[node.id] = $event" />
                       <NodeResourceInput v-else :project-id="projectId" :audios="audios || []" :value="node.config[kind(node)!.resourceInput!.configKey]" :source-language="project?.source_language || project?.source?.language || ''" :resource-type="kind(node)!.resourceInput!.resourceType" :locked="controlsLocked" @bind="bindResource(node, $event)" @uploaded="uploadedResource(node, $event)" @busy="resourceUploads[node.id] = $event" />
@@ -1061,7 +1064,7 @@ onUnmounted(() => {
     </template>
 
     <div v-if="contextMenu" ref="menuElement" class="canvas-context-menu" role="menu" tabindex="-1" :aria-label="t('workflow.canvasMenu')" :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="menuKey">
-      <button v-if="contextMenu.nodeId && supportsWorkflowFeatures(store.capabilities?.schemaVersion)" role="menuitem" type="button" data-rerun-node :disabled="editingBlocked" @click="rerunFromMenu">{{ t('workflow.rerunFromNode') }}</button>
+      <button v-if="!editorService && contextMenu.nodeId && supportsWorkflowFeatures(store.capabilities?.schemaVersion)" role="menuitem" type="button" data-rerun-node :disabled="editingBlocked" @click="rerunFromMenu">{{ t('workflow.rerunFromNode') }}</button>
       <template v-if="contextMenu.nodeId"><button v-for="command in (['copy', 'cut', 'paste', 'duplicate'] as const)" :key="command" role="menuitem" type="button" :data-context-command="command" :disabled="commandDisabled(command)" @click="runContextCommand(command)">{{ t(`workflow.editorCommand_${command}`) }}</button></template>
       <button v-if="contextMenu.nodeId" role="menuitem" type="button" data-delete-node :disabled="editingBlocked || !store.draft.nodes.some(node => store.selectedNodeIds.includes(node.id) && registry?.kind(node.type)?.removable !== false)" :title="registry?.kind(store.selectedNode?.type || '')?.removable === false ? t('workflow.nodeRequired') : t('workflow.deleteNode')" @click="deleteFromMenu">{{ t('workflow.deleteNode') }}<small v-if="registry?.kind(store.selectedNode?.type || '')?.removable === false">{{ t('workflow.nodeRequired') }}</small></button>
     </div>

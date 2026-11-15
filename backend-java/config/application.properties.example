@@ -10,3 +10,7 @@ app.jwt.ttl-seconds=3600
 app.cors.allowed-origins=http://localhost:5181,http://127.0.0.1:5181
 server.address=127.0.0.1
 server.port=8080
+# Configure together with tools/configure-executor.ps1; never copy real service tokens into tracked files.
+app.executor.url=http://127.0.0.1:8002
+app.executor.token=REPLACE_WITH_RANDOM_SERVICE_TOKEN
+app.storage.root=.local/assets
