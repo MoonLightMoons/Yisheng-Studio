@@ -151,7 +151,8 @@ export type WorkflowParameterSource = { kind: 'config' } | {
 }
 
 export interface AgentMemoryItem { kind: string; key: string; value: string; evidence: { source_id: string; segment_id: string; quote: string }[] }
-export interface AgentReport { memory_queries?: number; memory_proposals?: number; memory_items_added?: number; knowledge_branch_id?: string | null; knowledge_version?: string | null; knowledge_item_count?: number; memory_items?: AgentMemoryItem[]; tool_steps?: number; retrieved_characters?: number; usage?: Record<string, number>; stage: string; request_count: number; review_rounds: number; issues_found: number; memory_version: string; memory_item_count: number; source_refs: unknown[] }
+export interface AgentSuggestion { id: string; reason: string; category: string }
+export interface AgentReport { suggestion_count?: number; suggestions_truncated?: boolean; suggestions?: AgentSuggestion[]; memory_queries?: number; memory_proposals?: number; memory_items_added?: number; knowledge_branch_id?: string | null; knowledge_version?: string | null; knowledge_item_count?: number; memory_items?: AgentMemoryItem[]; tool_steps?: number; retrieved_characters?: number; usage?: Record<string, number>; stage: string; request_count: number; review_rounds: number; issues_found: number; memory_version: string; memory_item_count: number; source_refs: unknown[] }
 export interface WorkflowNodeRun {
   agent_report?: AgentReport | null
   execution_kind?: 'executed' | 'reused' | null
@@ -363,6 +364,12 @@ function readRun(value: unknown): WorkflowRun {
     }
     if (node.agent_report != null && (typeof node.agent_report.stage !== 'string' || typeof node.agent_report.memory_version !== 'string' || !Array.isArray(node.agent_report.source_refs) || [node.agent_report.request_count, node.agent_report.review_rounds, node.agent_report.issues_found, node.agent_report.memory_item_count].some(value => !Number.isInteger(value) || value < 0))) throw message('workflow.invalidRun')
     if (node.agent_report && ['memory_queries', 'memory_proposals', 'memory_items_added', 'knowledge_item_count'].some(key => { const value = node.agent_report![key as keyof AgentReport]; return value != null && (!Number.isInteger(value) || Number(value) < 0) })) throw message('workflow.invalidRun')
+    if (node.agent_report) {
+      const report = node.agent_report
+      if ((report.suggestion_count !== undefined && (!Number.isSafeInteger(report.suggestion_count) || report.suggestion_count < 0))
+        || (report.suggestions_truncated !== undefined && typeof report.suggestions_truncated !== 'boolean')
+        || (report.suggestions !== undefined && (!Array.isArray(report.suggestions) || report.suggestions.length > 100 || report.suggestions.some(item => !item || typeof item !== 'object' || Array.isArray(item) || typeof item.id !== 'string' || typeof item.reason !== 'string' || typeof item.category !== 'string')))) throw message('workflow.invalidRun')
+    }
     if (node.agent_report?.memory_items != null && (!Array.isArray(node.agent_report.memory_items) || node.agent_report.memory_items.some(item => !item || typeof item.kind !== 'string' || typeof item.key !== 'string' || typeof item.value !== 'string' || !Array.isArray(item.evidence) || item.evidence.some(evidence => !evidence || !['source_id', 'segment_id', 'quote'].every(key => typeof evidence[key as keyof typeof evidence] === 'string'))))) throw message('workflow.invalidRun')
     readArtifact(node.artifact)
     const recordObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)

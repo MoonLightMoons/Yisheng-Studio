@@ -70,6 +70,20 @@ afterEach(() => {
 })
 
 describe('canvas run panels', () => {
+  it('accepts legacy and suggestion-only Agent reports and rejects malformed optional suggestions', async () => {
+    const { store } = mount()
+    const report = { stage: 'completed', request_count: 2, review_rounds: 1, issues_found: 0, memory_version: 'v1', memory_item_count: 0, source_refs: [] }
+    const load = async (extra: Record<string, unknown>) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(runBody({ nodes: [{ ...nodeRecord(), artifact: null, agent_report: { ...report, ...extra } }] }))))
+      await store.loadRun('run-1')
+    }
+    await load({}); expect(store.runError).toBe(''); expect(store.run?.nodes[0].agent_report?.suggestions).toBeUndefined()
+    await load({ suggestion_count: 1, suggestions_truncated: false, suggestions: [{ id: 'segment-1', reason: 'Equivalent wording', category: 'extension_style' }] }); expect(store.runError).toBe(''); expect(store.run?.nodes[0].agent_report?.suggestion_count).toBe(1)
+    const baseline = JSON.stringify(store.run)
+    for (const invalid of [{ suggestion_count: -1 }, { suggestion_count: 0.5 }, { suggestion_count: null }, { suggestions_truncated: 'false' }, { suggestions_truncated: null }, { suggestions: {} }, { suggestions: null }, { suggestions: [{ id: 1, reason: 'x', category: 'style' }] }, { suggestions: [{ id: '1', reason: null, category: 'style' }] }, { suggestions: [{ id: '1', reason: 'x' }] }, { suggestions: Array.from({ length: 101 }, () => ({ id: '1', reason: 'x', category: 'style' })) }]) {
+      await load(invalid); expect(store.runError).toBe(t('workflow.invalidRun')); expect(JSON.stringify(store.run)).toBe(baseline)
+    }
+  })
   it('preserves valid parameter records through API loading and rejects malformed new fields without dropping the selected run', async () => {
     const { store } = mount()
     const current = runBody({ nodes: [{ ...nodeRecord(), artifact: null, effective_config: { value: false }, parameter_sources: { value: { kind: 'config' } } }] })

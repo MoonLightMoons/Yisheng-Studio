@@ -17,8 +17,8 @@ export const translationMessages = {
     groupResultsPrevious: '上一页', groupResultsNext: '下一页', agentMemoryVersion: '记忆 {version}', agentSourceCount: '来源 {count}',
     groupResultChoose: '选择历史结果', groupResultUnavailable: '已保存结果', groupResultMissing: '缺少明确结果', groupResultsInvalid: '历史结果响应无效。',
     agentMemoryShown: '记忆条目 {shown} / {total}',
-    agentReport: 'Agent 报告', agentRequests: '请求 {count}', agentIssues: '问题 {count}', agentReviewRounds: '检查轮数', agentMemory: '记忆版本 / 条目', agentSources: '来源',
-    agentStage_analysis: '分析', agentStage_translate: '翻译', agentStage_review: '检查', agentStage_revise: '修订', agentStage_completed: '完成',
+    agentSuggestions: '润色建议 {count}', agentSuggestionsShown: '已展示 {shown} / 共 {total}', agentSuggestionDetails: '查看润色建议', agentSuggestionCategory_style: '润色', agentReport: 'Agent 报告', agentRequests: '请求 {count}', agentIssues: '问题 {count}', agentReviewRounds: '检查轮数', agentMemory: '记忆版本 / 条目', agentSources: '来源',
+    agentStage_analysis: '分析', agentStage_translate: '翻译', agentStage_review: '检查', agentStage_revise: '修订', agentStage_completed: '审校通过',
 
     error_LLM_CONTEXT_INVALID: '翻译上下文必须为非空的有效文本。',
     error_CURRENT_TEXT_INVALID: '当前文本信息无效。', error_CURRENT_TEXT_MISSING: '上游当前文本不完整。',
@@ -43,8 +43,8 @@ export const translationMessages = {
     groupResultsPrevious: 'Previous', groupResultsNext: 'Next', agentMemoryVersion: 'Memory {version}', agentSourceCount: '{count} sources',
     groupResultChoose: 'Choose a historical result', groupResultUnavailable: 'Saved result', groupResultMissing: 'Explicit result missing', groupResultsInvalid: 'Invalid historical results response.',
     agentMemoryShown: 'Memory items {shown} / {total}',
-    agentReport: 'Agent report', agentRequests: '{count} requests', agentIssues: '{count} issues', agentReviewRounds: 'Review rounds', agentMemory: 'Memory version / items', agentSources: 'Sources',
-    agentStage_analysis: 'Analysis', agentStage_translate: 'Translation', agentStage_review: 'Review', agentStage_revise: 'Revision', agentStage_completed: 'Completed',
+    agentSuggestions: 'Polishing suggestions: {count}', agentSuggestionsShown: '{shown} shown / {total} total', agentSuggestionDetails: 'View polishing suggestions', agentSuggestionCategory_style: 'Style', agentReport: 'Agent report', agentRequests: '{count} requests', agentIssues: '{count} issues', agentReviewRounds: 'Review rounds', agentMemory: 'Memory version / items', agentSources: 'Sources',
+    agentStage_analysis: 'Analysis', agentStage_translate: 'Translation', agentStage_review: 'Review', agentStage_revise: 'Revision', agentStage_completed: 'Review passed',
 
     error_LLM_CONTEXT_INVALID: 'Translation context must be valid, nonempty text.',
     error_CURRENT_TEXT_INVALID: 'The current text metadata is invalid.', error_CURRENT_TEXT_MISSING: 'The current upstream text is incomplete.',

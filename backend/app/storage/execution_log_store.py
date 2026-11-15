@@ -32,7 +32,7 @@ _AUTH = re.compile(
 _ASSOCIATIONS = {"node_id", "node_type", "stage", "call_id", "parent_call_id", "attempt"}
 # Metadata is deliberately closed; new adapter metadata needs an explicit review.
 _DATA = set(
-    "adapter provider protocol operation outcome status status_code http_status duration_ms elapsed_ms error_type error_code code retry retryable reason count segment_count character_count input_characters output_characters input_tokens output_tokens total_tokens prompt_tokens completion_tokens cached_tokens usage request_id upstream_request_id task_id upstream_task_id batch_index batch_count batch_number attempt_number max_attempts tool tool_name argument_keys result_count issue_count repair_count proposal_count accepted_count rejected_count target_ids segment_ids request_count response_count message_count bytes_sent bytes_received audio_bytes audio_duration_ms sample_rate channels format response_format finish_reason role phase action state remote_status connection_status source_run_id source_node_id reused_run_id reused_node_id execution_kind config_keys parameter_sources value_types truncated content_truncated exception_type timeout_ms timeout_seconds delay_ms retry_after_ms model model_id service_origin route transport node_count source_sequence item_sequence events_lost integrity round kind field edge_id source_node_id source_port target_port method passed frames_sent frames_received sentences_received".split()
+    "adapter provider protocol operation outcome status status_code http_status duration_ms elapsed_ms error_type error_code code retry retryable reason count segment_count character_count input_characters output_characters input_tokens output_tokens total_tokens prompt_tokens completion_tokens cached_tokens usage request_id upstream_request_id task_id upstream_task_id batch_index batch_count batch_number attempt_number max_attempts tool tool_name argument_keys result_count suggestion_count issue_count repair_count proposal_count accepted_count rejected_count target_ids segment_ids request_count response_count message_count bytes_sent bytes_received audio_bytes audio_duration_ms sample_rate channels format response_format finish_reason role phase action state remote_status connection_status source_run_id source_node_id reused_run_id reused_node_id execution_kind config_keys parameter_sources value_types truncated content_truncated exception_type timeout_ms timeout_seconds delay_ms retry_after_ms model model_id service_origin route transport node_count source_sequence item_sequence events_lost integrity round kind field edge_id source_node_id source_port target_port method passed frames_sent frames_received sentences_received".split()
 )
 
 
@@ -140,6 +140,8 @@ class RunLogWriter:
             return "[TRUNCATED]"
         if key == "service_origin":
             return self.service_origin(value)
+        if key == "suggestion_count":
+            return value if type(value) is int and value >= 0 else None
         if key in {"usage", "value_types", "parameter_sources"}:
             if not isinstance(value, (dict, list)):
                 return None

@@ -12,6 +12,45 @@ from ..domain.node_execution import NodeExecutionError, NodeResult
 from . import llm_translate
 
 
+def _review_advice(summary, expected):
+    if not isinstance(summary, dict):
+        raise NodeExecutionError("AGENT_TRANSLATION_OUTPUT_INVALID", "Agent审校报告无效")
+    if "passed" in summary and summary["passed"] is not True:
+        raise NodeExecutionError("AGENT_TRANSLATION_QUALITY_LIMIT", "Agent实质审校未通过")
+    fields = {"suggestions", "suggestion_count", "suggestions_truncated"}
+    if not fields.intersection(summary):
+        return {}  # Existing successful adapter stubs/reports have no advice fields.
+    suggestions = summary.get("suggestions")
+    count = summary.get("suggestion_count")
+    truncated = summary.get("suggestions_truncated")
+    if (
+        not isinstance(suggestions, list)
+        or len(suggestions) > 100
+        or type(count) is not int
+        or count < len(suggestions)
+        or type(truncated) is not bool
+        or truncated != (count > len(suggestions))
+    ):
+        raise NodeExecutionError("AGENT_TRANSLATION_OUTPUT_INVALID", "Agent审校建议摘要无效")
+    for item in suggestions:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"id", "reason", "category"}
+            or not isinstance(item["id"], str)
+            or item["id"] not in expected
+            or not isinstance(item["reason"], str)
+            or not 1 <= len(item["reason"].strip()) <= 2000
+            or not isinstance(item["category"], str)
+            or not 1 <= len(item["category"]) <= 64
+        ):
+            raise NodeExecutionError("AGENT_TRANSLATION_OUTPUT_INVALID", "Agent审校建议条目无效")
+    return {
+        "suggestions": [dict(item) for item in suggestions],
+        "suggestion_count": count,
+        "suggestions_truncated": truncated,
+    }
+
+
 async def execute(context):
     from ..adapters.agent_translation import translate
     from ..application.workflow_asr import TranscriptData, _write_bytes
@@ -80,6 +119,7 @@ async def execute(context):
         group_audio_ids=knowledge_draft["group_audio_ids"] if knowledge_draft else None,
         visibility_sequence=knowledge_sequence,
     )
+    advice = _review_advice(translated.review_summary, {item["id"] for item in items})
     mapping = translated.translations
     if set(mapping) != {i["id"] for i in items} or any(
         not isinstance(t, str) or not t.strip() for t in mapping.values()
@@ -154,6 +194,7 @@ async def execute(context):
         target, transcript.model_dump_json().encode("utf-8"), context.cancel_event
     )
     report = {
+        **advice,
         "stage": "completed",
         "request_count": translated.request_count,
         "review_rounds": translated.review_summary.get("review_rounds", 0),
@@ -200,7 +241,7 @@ def definition():
         execute=execute,
         input_ports=(*base.input_ports, "agent_options", "group_corpus", "group_knowledge"),
         output_ports=("transcript", "agent_memory", "knowledge_draft", "report"),
-        execution_version="3",
+        execution_version="4",
         memory_output_port="agent_memory",
         publication_output_port="knowledge_draft",
         presentation={"agent_report": True},

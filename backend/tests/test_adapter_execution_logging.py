@@ -215,7 +215,9 @@ async def test_agent_stages_tools_and_repair_remain_linked(monkeypatch, tmp_path
             prior_reviews = calls.count("review")
             value = {
                 "passed": prior_reviews > 1,
-                "issues": [] if prior_reviews > 1 else [{"id": "s", "reason": "repair needed"}],
+                "issues": []
+                if prior_reviews > 1
+                else [{"id": "s", "reason": "repair needed", "category": "meaning"}],
             }
         else:
             value = {"language": "en", "translations": [{"id": "s", "translation": "fixed " + KEY}]}

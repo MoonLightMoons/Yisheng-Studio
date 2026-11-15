@@ -1,4 +1,5 @@
 import asyncio
+import json
 from copy import deepcopy
 from dataclasses import replace
 
@@ -170,6 +171,10 @@ async def test_two_phase_explicit_text_agent_memory_and_zero_asr_rerun(tmp_path,
         assert next(r for r in run.nodes if r.node_id == "llm1").agent_report[
             "memory_item_count"
         ] == (2 if mode == "continuous" else 1)
+        legacy_report = next(r for r in run.nodes if r.node_id == "llm1").agent_report
+        assert not {"suggestions", "suggestion_count", "suggestions_truncated"}.intersection(
+            legacy_report
+        )
         # Output-only rerun must restore both transcript and memory, with no cloud calls.
         response = await client.post(
             f"/api/v1/projects/{pid}/audios/{aids[1]}/workflow-runs",
@@ -319,26 +324,30 @@ async def test_unrelated_source_memory_does_not_block_non_agent_continuous_retry
         assert run.memory_predecessors == {}
 
 
-def test_agent_execution_version_invalidates_only_its_own_fingerprint(monkeypatch):
+@pytest.mark.parametrize("previous_version", ["2", "3"])
+def test_agent_execution_version_invalidates_only_its_own_fingerprint(
+    monkeypatch, previous_version
+):
     from app.application.workflow_reuse import node_fingerprint
     from app.domain.workflow import WorkflowNode
 
     definition = NODE_DEFINITIONS["agent_translate"]
-    assert definition.execution_version == "3"
+    assert definition.execution_version == "4"
     agent_node = WorkflowNode(id="agent", type="agent_translate", config={"context": "Translate"})
     asr_node = WorkflowNode(id="recognition", type="asr", config={})
     current_agent = node_fingerprint(agent_node, {}, [], {}, {})
     current_asr = node_fingerprint(asr_node, {}, [], {}, {})
     monkeypatch.setitem(
-        NODE_DEFINITIONS, "agent_translate", replace(definition, execution_version="2")
+        NODE_DEFINITIONS, "agent_translate", replace(definition, execution_version=previous_version)
     )
     assert node_fingerprint(agent_node, {}, [], {}, {}) != current_agent
     assert node_fingerprint(asr_node, {}, [], {}, {}) == current_asr
 
 
 @pytest.mark.asyncio
-async def test_v2_agent_checkpoint_rejected_but_asr_reused_without_history_changes(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("previous_version", ["2", "3"])
+async def test_prior_agent_checkpoint_rejected_but_asr_reused_without_history_changes(
+    tmp_path, monkeypatch, previous_version
 ):
     from test_workflow_reuse import plan, rerun_body, submit
 
@@ -365,7 +374,9 @@ async def test_v2_agent_checkpoint_rejected_but_asr_reused_without_history_chang
         next(node for node in nodes if node["id"] == "llm1")["type"] = "agent_translate"
         document = await save(client, pid, document, nodes, document["edges"])
         monkeypatch.setitem(
-            NODE_DEFINITIONS, "agent_translate", replace(definition, execution_version="2")
+            NODE_DEFINITIONS,
+            "agent_translate",
+            replace(definition, execution_version=previous_version),
         )
         old = await submit(
             client,
@@ -407,3 +418,161 @@ async def test_v2_agent_checkpoint_rejected_but_asr_reused_without_history_chang
             for path in old_path.rglob("*")
             if path.is_file()
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result_kind", ["suggestions", "explicit_failure", "quality_limit"])
+async def test_agent_advice_requires_passed_review_before_subtitles_and_publication(
+    tmp_path, monkeypatch, result_kind
+):
+    from app.domain.knowledge import propose_items
+    from app.storage.knowledge_store import KnowledgeStore
+
+    from test_llm_translate_node import start
+
+    app = create_app(tmp_path)
+    app.state.jobs.delay_ms = 0
+    expected_advice = []
+
+    async def transcribe(self, audio, project):
+        from app.domain.transcript import Segment, Transcript
+
+        return Transcript(
+            project_id=project.id,
+            stage="raw",
+            language="ja",
+            segments=[Segment(id="synthetic-id", start=0, end=1, source_text="合成原文")],
+        )
+
+    monkeypatch.setattr(MockASRProvider, "transcribe", transcribe)
+
+    async def translate(**kwargs):
+        if result_kind == "quality_limit":
+            raise NodeExecutionError("AGENT_TRANSLATION_QUALITY_LIMIT", "实质含义错误未修复")
+        item = kwargs["items"][0]
+        advice = {"id": item["id"], "reason": "等义措辞建议", "category": "style"}
+        expected_advice.append(advice)
+        proposal = {
+            "kind": "term",
+            "key": "synthetic",
+            "value": "合成译名",
+            "evidence": [
+                {"source_id": kwargs["source_id"], "segment_id": item["id"], "quote": item["text"]}
+            ],
+        }
+        knowledge = propose_items(
+            kwargs["knowledge_items"],
+            [proposal],
+            {kwargs["source_id"]: {item["id"]: item["text"]}},
+            kwargs["group_audio_ids"],
+            kwargs["visibility_sequence"],
+        )
+        memory = [
+            {key: value[key] for key in ("kind", "key", "value", "evidence")} for value in knowledge
+        ]
+        return AgentTranslationResult(
+            {item["id"]: "已审校译文" for item in kwargs["items"]},
+            "zh",
+            3,
+            {},
+            memory,
+            {
+                "passed": result_kind == "suggestions",
+                "review_rounds": 1,
+                "suggestions": [advice],
+                "suggestion_count": 1,
+                "suggestions_truncated": False,
+            },
+            knowledge_items=knowledge,
+        )
+
+    monkeypatch.setattr("app.adapters.agent_translation.translate", translate)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        pid, aid, document = await setup(client)
+        group = await create_group(client, pid, audio_ids=[aid])
+        branch_url = f"/api/v1/projects/{pid}/audio-groups/{group['id']}/knowledge/branches"
+        created = (await client.post(branch_url, json={"name": "合成测试"})).json()
+        nodes = [deepcopy(node) for node in document["nodes"] if node["id"] != "raw"]
+        edges = [deepcopy(edge) for edge in document["edges"] if edge["target"] != "raw"]
+        next(node for node in nodes if node["id"] == "input")["config"] = {"group_id": group["id"]}
+        next(node for node in nodes if node["id"] == "llm1")["type"] = "agent_translate"
+        next(node for node in nodes if node["id"] == "output")["config"] = {"format": "srt"}
+        nodes.append(
+            {
+                "id": "knowledge",
+                "type": "group_knowledge",
+                "config": {
+                    "group_id": group["id"],
+                    "branch_id": created["branch"]["id"],
+                    "version_id": created["version"]["id"],
+                },
+            }
+        )
+        edges.append(
+            {
+                "id": "knowledge-agent",
+                "source": "knowledge",
+                "source_port": "group_knowledge",
+                "target": "llm1",
+                "target_port": "group_knowledge",
+            }
+        )
+        document = await save(client, pid, document, nodes, edges)
+        run = await start(client, app, pid, aid, document, source_node_id="input")
+        record = next(node for node in run.nodes if node.node_id == "llm1")
+        output = next(node for node in run.nodes if node.node_id == "output")
+        versions = KnowledgeStore(app.state.store).versions(
+            pid, group["id"], created["branch"]["id"]
+        )
+        if result_kind == "suggestions":
+            assert run.status.value == "completed" and record.status.value == "completed"
+            assert record.agent_report["stage"] == "completed"
+            assert record.agent_report["suggestions"] == expected_advice
+            assert record.agent_report["suggestion_count"] == 1
+            assert record.agent_report["suggestions_truncated"] is False
+            downloaded = await client.get(output.artifact.download_url)
+            assert downloaded.status_code == 200 and "已审校译文" in downloaded.text
+            assert "-->" in downloaded.text and len(versions) == 2
+            assert run.knowledge_publications["llm1"]
+            assert created["version"]["id"] in {version.id for version in versions}
+        else:
+            assert run.status.value == "failed" and record.status.value == "failed"
+            assert record.error.type == "AGENT_TRANSLATION_QUALITY_LIMIT"
+            assert record.artifact is None and record.checkpoint is None
+            assert record.agent_report is None and output.artifact is None
+            assert not run.knowledge_publications and len(versions) == 1
+            artifact = app.state.store.workflow_artifact_path(
+                pid, aid, run.id, "llm1", "transcript.json"
+            )
+            assert not artifact.exists()
+
+
+def test_optional_advice_boundary_preserves_old_success_and_rejects_invalid_summaries():
+    from app.nodes.agent_translate import _review_advice
+
+    assert _review_advice({"review_rounds": 1}, {"a"}) == {}
+    assert _review_advice({"passed": True}, {"a"}) == {}
+    for summary in (
+        {"passed": False},
+        {"passed": 1},
+        {"suggestions": [], "suggestion_count": 1, "suggestions_truncated": False},
+        {
+            "suggestions": [{"id": "unknown", "reason": "style", "category": "style"}],
+            "suggestion_count": 1,
+            "suggestions_truncated": False,
+        },
+    ):
+        with pytest.raises(NodeExecutionError):
+            _review_advice(summary, {"a"})
+    suggestions = [{"id": "a", "reason": "style", "category": "style"}] * 100
+    result = _review_advice(
+        {
+            "passed": True,
+            "suggestions": suggestions,
+            "suggestion_count": 101,
+            "suggestions_truncated": True,
+        },
+        {"a"},
+    )
+    assert result["suggestion_count"] == 101 and len(result["suggestions"]) == 100
+    json.dumps(result, ensure_ascii=False)

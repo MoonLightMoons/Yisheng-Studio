@@ -17,6 +17,7 @@ from .agent_translation_protocol import (
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
     MAX_TOTAL_OUTPUT_BYTES,
+    REVIEW_CATEGORIES,
     SCHEMAS,
     SYSTEM_MESSAGE,
     TOOL_SCHEMAS,
@@ -363,28 +364,77 @@ class _Session:
 
 
 def _review(value, expected):
+    def invalid():
+        _fail(
+            correction={
+                "code": "REVIEW_SCHEMA_INVALID",
+                "required_issue_fields": ["id", "reason", "category"],
+                "issue_categories": list(REVIEW_CATEGORIES),
+                "suggestion_category": "style",
+            }
+        )
+
     if (
-        set(value) != {"passed", "issues"}
-        or type(value["passed"]) is not bool
-        or not isinstance(value["issues"], list)
+        set(value) not in ({"passed", "issues"}, {"passed", "issues", "suggestions"})
+        or type(value.get("passed")) is not bool
+        or not isinstance(value.get("issues"), list)
+        or not isinstance(value.get("suggestions", []), list)
     ):
-        _fail()
-    seen = set()
-    for issue in value["issues"]:
-        if (
-            not isinstance(issue, dict)
-            or set(issue) != {"id", "reason"}
-            or not isinstance(issue["id"], str)
-            or issue["id"] not in expected
-            or issue["id"] in seen
-            or not isinstance(issue["reason"], str)
-            or not 1 <= len(issue["reason"].strip()) <= 2000
-        ):
-            _fail()
-        seen.add(issue["id"])
-    if value["passed"] != (not value["issues"]):
-        _fail()
-    return value
+        invalid()
+    blocking, suggestions = [], []
+    seen_issues, seen_suggestions = set(), set()
+    for field in ("issues", "suggestions"):
+        for issue in value.get(field, []):
+            if (
+                not isinstance(issue, dict)
+                or set(issue) != {"id", "reason", "category"}
+                or not isinstance(issue["id"], str)
+                or issue["id"] not in expected
+                or not isinstance(issue["reason"], str)
+                or not 1 <= len(issue["reason"].strip()) <= 2000
+                or not isinstance(issue["category"], str)
+                or issue["category"] not in REVIEW_CATEGORIES
+                or (field == "suggestions" and issue["category"] != "style")
+            ):
+                invalid()
+            seen = (
+                seen_suggestions
+                if field == "suggestions" or issue["category"] == "style"
+                else seen_issues
+            )
+            if issue["id"] in seen:
+                invalid()
+            seen.add(issue["id"])
+            (suggestions if issue["category"] == "style" else blocking).append(dict(issue))
+    if value["passed"] and blocking:
+        invalid()
+    if not value["passed"] and not blocking and not suggestions:
+        invalid()
+    return {"passed": not blocking, "issues": blocking, "suggestions": suggestions}
+
+
+def _review_history_entry(round_number, issues, fixed):
+    """At most 16 KiB per round, retaining complete issue/actual-repair pairs."""
+    entry = {
+        "round": round_number,
+        "issues": [],
+        "repairs": [],
+        "omitted_count": 0,
+        "truncated": False,
+    }
+    for issue in issues:
+        repair = {"id": issue["id"], "translation": fixed[issue["id"]]}
+        candidate = {
+            **entry,
+            "issues": [*entry["issues"], dict(issue)],
+            "repairs": [*entry["repairs"], repair],
+        }
+        if len(_encoded(candidate)) <= 16000:
+            entry = candidate
+        else:
+            entry["omitted_count"] += 1
+            entry["truncated"] = True
+    return entry
 
 
 async def _run(
@@ -417,6 +467,7 @@ async def _run(
     prior = copy.deepcopy(prior)
     translated, language, reviews, repairs = dict(blanks), None, 0, 0
     issues_found = 0
+    suggestions, suggestion_count = [], 0
     output_bytes = sum(len(text.encode("utf-8")) for text in blanks.values())
     if output_bytes > MAX_TOTAL_OUTPUT_BYTES:
         _fail("RESPONSE_TOO_LARGE", "Agent 翻译结果总量超出安全大小限制")
@@ -625,8 +676,9 @@ async def _run(
                         round=round_number,
                         outcome="passed" if value["passed"] else "issues_found",
                         issue_count=len(value["issues"]),
+                        suggestion_count=len(value["suggestions"]),
                         segment_ids=[issue["id"] for issue in value["issues"]],
-                        body={"issues": value["issues"]},
+                        body={"issues": value["issues"], "suggestions": value["suggestions"]},
                     )
                 elif stage == "repair":
                     emit(
@@ -781,9 +833,11 @@ async def _run(
                 "translate", data, lambda value: parse(value, {item["id"] for item in items})
             )
             language = detected
+            review_history = []
             for round_number in range(options.max_review_rounds + 1):
                 review_data = {
                     **data,
+                    "review_history": copy.deepcopy(review_history),
                     "output_language": language,
                     "translations": [
                         {"id": key, "translation": value} for key, value in result.items()
@@ -798,6 +852,10 @@ async def _run(
                 reviews += 1
                 issues_found += len(review["issues"])
                 if review["passed"]:
+                    suggestion_count += len(review["suggestions"])
+                    suggestions.extend(
+                        copy.deepcopy(review["suggestions"][: max(0, 100 - len(suggestions))])
+                    )
                     break
                 if round_number == options.max_review_rounds:
                     _fail("QUALITY_LIMIT", "Agent 独立检查未通过，已达到定向修复上限")
@@ -815,6 +873,10 @@ async def _run(
                     lambda value: parse(value, flagged),
                     round_number=round_number + 1,
                 )
+                review_history.append(
+                    _review_history_entry(round_number + 1, review["issues"], fixed)
+                )
+                review_history = review_history[-2:]
                 result.update(fixed)
                 repairs += 1
             translated.update(result)
@@ -832,6 +894,9 @@ async def _run(
                 "reviews": reviews,
                 "review_rounds": reviews,
                 "issues_found": issues_found,
+                "suggestions": suggestions,
+                "suggestion_count": suggestion_count,
+                "suggestions_truncated": suggestion_count > len(suggestions),
                 "repairs": repairs,
                 "tool_steps": session.tool_steps,
                 "retrieved_characters": session.retrieved,

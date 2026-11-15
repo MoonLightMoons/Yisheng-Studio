@@ -122,7 +122,9 @@ async def test_only_flagged_segments_repaired(monkeypatch):
             reviews += 1
             return {
                 "passed": reviews > 1,
-                "issues": [] if reviews > 1 else [{"id": "b", "reason": "称谓错误"}],
+                "issues": []
+                if reviews > 1
+                else [{"id": "b", "category": "meaning", "reason": "称谓错误"}],
             }
         return translations(data)
 
@@ -209,7 +211,10 @@ async def test_quality_and_request_limits(monkeypatch):
         if data["stage"] == "analysis":
             return {"action": "analyze", "memory_candidates": []}
         if data["stage"] == "review":
-            return {"passed": False, "issues": [{"id": "a", "reason": "bad"}]}
+            return {
+                "passed": False,
+                "issues": [{"id": "a", "category": "meaning", "reason": "bad"}],
+            }
         return translations(data)
 
     wire = Wire(monkeypatch, respond)
@@ -461,7 +466,9 @@ async def test_tools_available_in_every_stage_and_draft_is_queryable(monkeypatch
             reviews += 1
             return {
                 "passed": reviews > 1,
-                "issues": [] if reviews > 1 else [{"id": "a", "reason": "fix"}],
+                "issues": []
+                if reviews > 1
+                else [{"id": "a", "category": "meaning", "reason": "fix"}],
             }
         return translations(data)
 
@@ -830,6 +837,7 @@ async def test_repair_missing_middle_id_receives_bounded_correction(monkeypatch,
                 else [
                     {
                         "id": item["id"],
+                        "category": "meaning",
                         "reason": "synthetic issue"
                         if item["id"] != "middle"
                         else "already correct; no change needed",
@@ -988,8 +996,11 @@ async def test_bad_json_retry_feedback_is_static_and_local(monkeypatch):
 
 
 def test_review_example_and_stage_guidance_are_consistent():
-    assert agent.SCHEMAS["review"] == {"passed": True, "issues": []}
-    agent._review(agent.SCHEMAS["review"], {"synthetic"})
+    examples = agent.SCHEMAS["review"]["examples"]
+    assert examples[0] == {"passed": True, "issues": [], "suggestions": []}
+    assert agent._review(examples[0], {"synthetic"})["passed"]
+    assert not agent._review(examples[1], {"supplied item id"})["passed"]
+    assert agent._review(examples[2], {"supplied item id"})["passed"]
     assert "passed=false" in agent.SYSTEM_MESSAGE
     assert "repeat their current translation unchanged" in agent.SYSTEM_MESSAGE
 
@@ -1119,3 +1130,301 @@ async def test_cancellation_during_feedback_retry_still_joins_io(monkeypatch):
     assert len(wire.calls) == 2
     assert "protocol_correction" in wire.calls[1]
     assert wire.closed and all(client.is_closed for client in wire.clients)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_issues", [True, False])
+async def test_equivalent_phrasing_style_is_nonblocking_without_extra_rounds(
+    monkeypatch, in_issues
+):
+    note = {
+        "id": "a",
+        "category": "style",
+        "reason": "Optional natural synonym or sentence rhythm; meaning is preserved",
+    }
+
+    def respond(data):
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {
+                "passed": not in_issues,
+                "issues": [note] if in_issues else [],
+                "suggestions": [] if in_issues else [note],
+            }
+        return {
+            "language": "en",
+            "translations": [{"id": "a", "translation": "The flowers look lovely."}],
+        }
+
+    wire = Wire(monkeypatch, respond)
+    result = await run(items=[{"id": "a", "text": "The flowers are beautiful."}])
+    assert result.request_count == 3
+    assert [call["stage"] for call in wire.calls] == ["analysis", "translate", "review"]
+    assert result.review_summary["passed"] and result.review_summary["repairs"] == 0
+    assert result.review_summary["issues_found"] == 0
+    assert result.review_summary["suggestions"] == [note]
+    assert result.review_summary["suggestion_count"] == 1
+    assert not result.review_summary["suggestions_truncated"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persists", [False, True])
+async def test_meaning_error_requires_repair_and_cannot_soft_pass(monkeypatch, persists):
+    reviews = 0
+
+    def respond(data):
+        nonlocal reviews
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            reviews += 1
+            blocked = persists or reviews == 1
+            return {
+                "passed": not blocked,
+                "issues": [
+                    {
+                        "id": "a",
+                        "category": "meaning",
+                        "reason": "Source says open; translation says shut",
+                    }
+                ]
+                if blocked
+                else [],
+            }
+        return {
+            "language": "en",
+            "translations": [
+                {
+                    "id": "a",
+                    "translation": "The door is open."
+                    if data["stage"] == "repair"
+                    else "The door is shut.",
+                }
+            ],
+        }
+
+    wire = Wire(monkeypatch, respond)
+    if persists:
+        with pytest.raises(agent.AgentTranslationError) as caught:
+            await run(
+                items=[{"id": "a", "text": "The door is open."}],
+                agent_options=AgentOptions(max_review_rounds=1),
+            )
+        assert caught.value.code == "AGENT_TRANSLATION_QUALITY_LIMIT"
+        assert reviews == 2
+    else:
+        result = await run(items=[{"id": "a", "text": "The door is open."}])
+        assert result.translations["a"] == "The door is open."
+        assert result.review_summary["repairs"] == 1
+        assert result.review_summary["issues_found"] == 1
+        assert result.review_summary["suggestions"] == []
+    assert any(call["stage"] == "repair" for call in wire.calls)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"passed": True, "issues": [{"id": "a", "reason": "missing category"}]},
+        {"passed": False, "issues": [{"id": "a", "reason": "unknown", "category": "minor"}]},
+        {
+            "passed": False,
+            "issues": [{"id": "forged", "reason": "unknown item", "category": "style"}],
+        },
+        {"passed": True, "issues": [{"id": "a", "reason": "real error", "category": "meaning"}]},
+        {
+            "passed": True,
+            "issues": [],
+            "suggestions": [{"id": "a", "reason": "real error", "category": "omission"}],
+        },
+        {"passed": True, "issues": [], "suggestions": [{"id": "a", "reason": "missing category"}]},
+        {
+            "passed": True,
+            "issues": [],
+            "suggestions": [{"id": "forged", "reason": "fake", "category": "style"}],
+        },
+        {"passed": False, "issues": [], "suggestions": []},
+        {"passed": True, "issues": [], "suggestions": "not a list"},
+        {
+            "passed": False,
+            "issues": [{"id": "a", "reason": "bad", "category": "style", "extra": 1}],
+        },
+    ],
+)
+def test_invalid_or_unsafe_review_classification_is_never_laundered(value):
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        agent._review(value, {"a"})
+    assert caught.value.code == "AGENT_TRANSLATION_OUTPUT_INVALID"
+    assert caught.value.correction["code"] == "REVIEW_SCHEMA_INVALID"
+    assert "forged" not in json.dumps(caught.value.correction)
+
+
+@pytest.mark.parametrize(
+    "category",
+    ["meaning", "omission", "addition", "terminology", "target_language", "explicit_requirement"],
+)
+def test_each_substantive_category_blocks_without_reason_keyword_guessing(category):
+    review = agent._review(
+        {
+            "passed": False,
+            "issues": [
+                {"id": "a", "reason": "already correct; no change needed", "category": category}
+            ],
+        },
+        {"a"},
+    )
+    assert not review["passed"] and len(review["issues"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_issue_category_retries_with_static_schema_feedback(monkeypatch):
+    def respond(data):
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            if "protocol_correction" not in data:
+                return {
+                    "passed": False,
+                    "issues": [{"id": "a", "reason": "untrusted reason " + KEY}],
+                }
+            feedback = data["protocol_correction"]
+            assert feedback["code"] == "REVIEW_SCHEMA_INVALID"
+            assert feedback["required_issue_fields"] == ["id", "reason", "category"]
+            assert "style" in feedback["issue_categories"]
+            assert KEY not in json.dumps(data)
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    result = await run()
+    assert result.request_count == len(wire.calls) == 4
+    assert result.review_summary["repairs"] == 0
+
+
+@pytest.mark.asyncio
+async def test_only_final_passing_batch_suggestions_are_retained(monkeypatch):
+    reviews = 0
+
+    def respond(data):
+        nonlocal reviews
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            reviews += 1
+            return {
+                "passed": reviews > 1,
+                "issues": []
+                if reviews > 1
+                else [{"id": "a", "reason": "wrong event", "category": "meaning"}],
+                "suggestions": [
+                    {
+                        "id": "b",
+                        "reason": "final note" if reviews > 1 else "stale note",
+                        "category": "style",
+                    }
+                ],
+            }
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(items=[{"id": "a", "text": "one"}, {"id": "b", "text": "two"}])
+    assert result.review_summary["issues_found"] == 1
+    assert result.review_summary["suggestions"] == [
+        {"id": "b", "reason": "final note", "category": "style"}
+    ]
+    assert result.review_summary["suggestion_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_review_history_contains_actual_repairs_and_stays_in_batch(monkeypatch):
+    reviews, repairs = {}, {}
+
+    def respond(data):
+        item_id = data["items"][0]["id"]
+        if data["stage"] == "analysis":
+            assert "review_history" not in data
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            count = reviews.get(item_id, 0) + 1
+            reviews[item_id] = count
+            history = data["review_history"]
+            assert len(history) == min(2, count - 1)
+            assert [entry["round"] for entry in history] == list(range(max(1, count - 2), count))
+            for entry in history:
+                assert entry["issues"] == [
+                    {"id": item_id, "reason": "source-grounded defect", "category": "meaning"}
+                ]
+                assert entry["repairs"] == [
+                    {"id": item_id, "translation": "actual revision " + str(entry["round"])}
+                ]
+                assert not entry["truncated"] and entry["omitted_count"] == 0
+            return {
+                "passed": count == 4,
+                "issues": []
+                if count == 4
+                else [{"id": item_id, "reason": "source-grounded defect", "category": "meaning"}],
+            }
+        if data["stage"] == "repair":
+            assert "review_history" not in data
+            repairs[item_id] = repairs.get(item_id, 0) + 1
+            return {
+                "language": "zh",
+                "translations": [
+                    {"id": item_id, "translation": "actual revision " + str(repairs[item_id])}
+                ],
+            }
+        assert "review_history" not in data
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    result = await run(
+        items=[{"id": "a", "text": "batch one"}, {"id": "b", "text": "batch two"}],
+        batch_size=1,
+        context_segments=0,
+        agent_options=AgentOptions(max_review_rounds=3),
+    )
+    assert result.review_summary["repairs"] == 6
+    assert result.request_count == len(wire.calls) == 18
+    assert reviews == {"a": 4, "b": 4}
+
+
+def test_review_history_retains_complete_pairs_with_explicit_size_omissions():
+    issues = [
+        {"id": key, "reason": "meaning error", "category": "meaning"}
+        for key in ("small", "large", "next")
+    ]
+    fixed = {"small": "actual small fix", "large": "界" * 10000, "next": "another actual fix"}
+    history = agent._review_history_entry(1, issues, fixed)
+    assert len(agent._encoded(history)) <= 16384
+    assert history["truncated"] and history["omitted_count"] == 1
+    assert [entry["id"] for entry in history["repairs"]] == ["small", "next"]
+    assert all(entry["translation"] == fixed[entry["id"]] for entry in history["repairs"])
+
+
+@pytest.mark.asyncio
+async def test_suggestions_are_bounded_but_count_covers_all_final_batches(monkeypatch):
+    def respond(data):
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {
+                "passed": True,
+                "issues": [],
+                "suggestions": [
+                    {"id": item["id"], "reason": "optional style", "category": "style"}
+                    for item in data["items"]
+                ],
+            }
+        return translations(data)
+
+    Wire(monkeypatch, respond)
+    result = await run(
+        items=[{"id": "item" + str(index), "text": "synthetic"} for index in range(101)],
+        batch_size=100,
+        max_batch_characters=6000,
+        context_segments=0,
+    )
+    summary = result.review_summary
+    assert summary["passed"] and len(summary["suggestions"]) == 100
+    assert summary["suggestion_count"] == 101 and summary["suggestions_truncated"]
+    assert summary["issues_found"] == 0 and summary["repairs"] == 0

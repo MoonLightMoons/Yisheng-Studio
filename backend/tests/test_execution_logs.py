@@ -554,3 +554,13 @@ def test_terminal_event_retains_io_loss_count(tmp_path, monkeypatch):
     records, meta = logs.snapshot(run)
     assert records[-1]["data"]["events_lost"] == 1
     assert meta["write_error"]
+
+
+def test_suggestion_count_is_generic_bounded_metadata_not_diagnostic_text(tmp_path):
+    run, logs, writer = setup_logs(tmp_path)
+    writer.emit("review.completed", suggestion_count=2, body={"suggestions": "business text"})
+    writer.emit("review.completed", suggestion_count="business text")
+    records, _ = logs.snapshot(run)
+    assert records[0]["data"]["suggestion_count"] == 2
+    assert "body" not in records[0]
+    assert records[1]["data"]["suggestion_count"] is None
