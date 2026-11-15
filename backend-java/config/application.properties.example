@@ -1,0 +1,12 @@
+# Copy to backend-java/.local/application.properties and fill locally.
+# Never put the real file in src/main/resources or commit it.
+spring.datasource.url=jdbc:mysql://127.0.0.1:3307/voicetransl_course?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true
+spring.datasource.username=voicetransl_app
+spring.datasource.password=REPLACE_WITH_LOCAL_DATABASE_PASSWORD
+# Generate at least 32 random bytes, encoded as Base64. No usable default key.
+app.jwt.secret=REPLACE_WITH_RANDOM_BASE64_SECRET
+app.jwt.issuer=voicetransl-course
+app.jwt.ttl-seconds=3600
+app.cors.allowed-origins=http://localhost:5181,http://127.0.0.1:5181
+server.address=127.0.0.1
+server.port=8080

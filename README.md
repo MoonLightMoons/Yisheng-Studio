@@ -2,6 +2,8 @@
 
 
 
+**Java Web 课程分支：** 本工作目录的 Java 工程位于 [`backend-java/pom.xml`](backend-java/pom.xml)，提供 Spring Boot、MySQL、JWT/BCrypt 认证与 Knife4j。数据库使用 wslc 独立容器。IDEA 导入、配置和启动见[课程版说明](docs/java_web.md)。以下介绍保留的 Python/Vue 工作流参考实现。
+
 VoiceTransl 正在构建一个可视化音频节点工作流：像 ComfyUI 一样连接节点、独立配置各节点，并为每次运行保存不可变快照。
 
 **当前是 Web 开发版，提供音频直通、Mock 验证、Qwen 云端识别、LLM API 及 Agent 翻译，不提供媒体转换。** 旧桌面实现、GalTransl、插件及其依赖和打包资源已从当前源码移除，历史简记见[线路图](docs/roadmap.md)，完整实现可从 Git 历史追溯。

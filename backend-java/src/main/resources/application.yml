@@ -1,0 +1,52 @@
+server:
+  address: 127.0.0.1
+  port: ${VOICETRANSL_JAVA_PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: voicetransl-java-backend
+  datasource:
+    url: ${VOICETRANSL_DB_URL:jdbc:mysql://127.0.0.1:3307/voicetransl_course?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${VOICETRANSL_DB_USERNAME:voicetransl_app}
+    password: ${VOICETRANSL_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 0
+      connection-timeout: 3000
+      validation-timeout: 1000
+      initialization-fail-timeout: -1
+  sql:
+    init:
+      mode: never
+  jackson:
+    time-zone: UTC
+
+app:
+  jwt:
+    secret: ${VOICETRANSL_JWT_SECRET:}
+    issuer: voicetransl-course
+    ttl-seconds: 3600
+  cors:
+    allowed-origins: ${VOICETRANSL_ALLOWED_ORIGINS:http://localhost:5181,http://127.0.0.1:5181}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+logging:
+  level:
+    com.voicetransl.course: INFO
+    org.springframework.security: WARN

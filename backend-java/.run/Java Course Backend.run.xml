@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Java Course Backend" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="com.voicetransl.course.JavaWebApplication" />
+    <module name="voicetransl-java-backend" />
+    <option name="PROGRAM_PARAMETERS" value="--spring.config.additional-location=file:./.local/application.properties" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
