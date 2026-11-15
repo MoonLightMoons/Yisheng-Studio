@@ -51,7 +51,7 @@ function normalizeLocale(value: string): Locale | undefined {
 function updateDocument(): void {
   if (typeof document === 'undefined') return
   document.documentElement.lang = locale.value
-  document.title = t('common.appTitle')
+  document.title = t(import.meta.env.VITE_APP_MODE === 'course' ? 'course.appTitle' : 'common.appTitle')
 }
 
 export function setLocale(value: string): void {

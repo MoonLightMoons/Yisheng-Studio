@@ -1,5 +1,7 @@
 # Java Web 课程版
 
+课程版产品名为“译声工坊”（Yisheng Studio），用于课程界面及课程设计报告。课程版基于 VoiceTransl 的 Web 工作流继续开发；上游来源与许可证见 [README](../README.md#来源与许可)。工程目录、代码包、数据库与存储键仍使用既有技术标识，原 standalone 界面保留 VoiceTransl 名称。
+
 课程版在 `course/java-web` 分支的独立工作目录开发。教师已确认可以使用 Python：Java 管理认证、项目、素材、音频组、工作流发布和执行提交，Python 负责识别、翻译与实际调度，Vue 课程入口只访问 Java。职责及权限见[混合架构](java_python_architecture.md)。
 
 ## 工程和环境
