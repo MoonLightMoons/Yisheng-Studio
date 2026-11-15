@@ -324,7 +324,7 @@ async def test_unrelated_source_memory_does_not_block_non_agent_continuous_retry
         assert run.memory_predecessors == {}
 
 
-@pytest.mark.parametrize("previous_version", ["2", "3"])
+@pytest.mark.parametrize("previous_version", ["2", "3", "4"])
 def test_agent_execution_version_invalidates_only_its_own_fingerprint(
     monkeypatch, previous_version
 ):
@@ -332,7 +332,7 @@ def test_agent_execution_version_invalidates_only_its_own_fingerprint(
     from app.domain.workflow import WorkflowNode
 
     definition = NODE_DEFINITIONS["agent_translate"]
-    assert definition.execution_version == "4"
+    assert definition.execution_version == "5"
     agent_node = WorkflowNode(id="agent", type="agent_translate", config={"context": "Translate"})
     asr_node = WorkflowNode(id="recognition", type="asr", config={})
     current_agent = node_fingerprint(agent_node, {}, [], {}, {})
@@ -345,7 +345,7 @@ def test_agent_execution_version_invalidates_only_its_own_fingerprint(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("previous_version", ["2", "3"])
+@pytest.mark.parametrize("previous_version", ["2", "3", "4"])
 async def test_prior_agent_checkpoint_rejected_but_asr_reused_without_history_changes(
     tmp_path, monkeypatch, previous_version
 ):
@@ -576,3 +576,161 @@ def test_optional_advice_boundary_preserves_old_success_and_rejects_invalid_summ
     )
     assert result["suggestion_count"] == 101 and len(result["suggestions"]) == 100
     json.dumps(result, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply_kind", ["unchanged_references", "changed_reference", "missing_target", "review_failure"]
+)
+async def test_full_batch_repair_echo_only_publishes_after_final_review(
+    tmp_path, monkeypatch, reply_kind
+):
+    import httpx
+    from app.adapters import agent_translation as agent
+    from app.domain.transcript import Segment, Transcript
+    from app.storage.knowledge_store import KnowledgeStore
+
+    from test_llm_translate_node import start
+
+    calls = []
+
+    async def transcribe(self, audio, project):
+        return Transcript(
+            project_id=project.id,
+            stage="raw",
+            language="ja",
+            segments=[
+                Segment(id=f"seg{index}", start=index, end=index + 0.5, source_text=f"原文{index}")
+                for index in range(1, 41)
+            ],
+        )
+
+    def handle(request):
+        payload = json.loads(request.content)
+        data = json.loads(payload["messages"][1]["content"])
+        calls.append(data)
+        stage = data["stage"]
+        if stage == "analysis":
+            value = {"action": "analyze"}
+        elif stage == "translate":
+            value = {
+                "language": "zh",
+                "translations": [
+                    {"id": item["id"], "translation": "译文" + item["id"]} for item in data["items"]
+                ],
+            }
+        elif stage == "review":
+            reviewed = {item["id"]: item["translation"] for item in data["translations"]}
+            passed = "seg36" not in reviewed or (
+                reviewed["seg36"] == "修复译文seg36" and reply_kind != "review_failure"
+            )
+            value = {
+                "passed": passed,
+                "issues": []
+                if passed
+                else [{"id": "seg36", "category": "meaning", "reason": "synthetic meaning defect"}],
+            }
+        else:
+            assert stage == "repair"
+            assert {item["id"] for item in data["items"]} == {"seg36"}
+            assert data["requested_ids"] == ["seg36"]
+            assert {item["id"] for item in data["current_translations"]} == {"seg36"}
+            references = deepcopy(data["reference_translations"])
+            assert len(references) == 19 and all(item["id"] != "seg36" for item in references)
+            if reply_kind == "changed_reference":
+                references[0]["translation"] += " changed"
+            value = {
+                "language": "zh",
+                "translations": [
+                    *references,
+                    *(
+                        []
+                        if reply_kind == "missing_target"
+                        else [{"id": "seg36", "translation": "修复译文seg36"}]
+                    ),
+                ],
+            }
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(value, ensure_ascii=False)}}]}
+        )
+
+    monkeypatch.setattr(MockASRProvider, "transcribe", transcribe)
+    monkeypatch.setattr(
+        agent,
+        "_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle), trust_env=False),
+    )
+    app = create_app(tmp_path)
+    app.state.jobs.delay_ms = 0
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        pid, aid, document = await setup(client)
+        group = await create_group(client, pid, audio_ids=[aid])
+        branch_url = f"/api/v1/projects/{pid}/audio-groups/{group['id']}/knowledge/branches"
+        created = (await client.post(branch_url, json={"name": "synthetic-repair"})).json()
+        nodes = [deepcopy(node) for node in document["nodes"] if node["id"] != "raw"]
+        edges = [deepcopy(edge) for edge in document["edges"] if edge["target"] != "raw"]
+        next(node for node in nodes if node["id"] == "input")["config"] = {"group_id": group["id"]}
+        next(node for node in nodes if node["id"] == "llm1")["type"] = "agent_translate"
+        next(node for node in nodes if node["id"] == "output")["config"] = {"format": "srt"}
+        nodes.append(
+            {
+                "id": "knowledge",
+                "type": "group_knowledge",
+                "config": {
+                    "group_id": group["id"],
+                    "branch_id": created["branch"]["id"],
+                    "version_id": created["version"]["id"],
+                },
+            }
+        )
+        edges.append(
+            {
+                "id": "knowledge-agent",
+                "source": "knowledge",
+                "source_port": "group_knowledge",
+                "target": "llm1",
+                "target_port": "group_knowledge",
+            }
+        )
+        document = await save(client, pid, document, nodes, edges)
+        run = await start(client, app, pid, aid, document, source_node_id="input")
+        record = next(node for node in run.nodes if node.node_id == "llm1")
+        output = next(node for node in run.nodes if node.node_id == "output")
+        versions = KnowledgeStore(app.state.store).versions(
+            pid, group["id"], created["branch"]["id"]
+        )
+        if reply_kind == "unchanged_references":
+            assert run.status.value == "completed", record.error
+            assert [call["stage"] for call in calls] == [
+                "analysis",
+                "translate",
+                "review",
+                "analysis",
+                "translate",
+                "review",
+                "repair",
+                "review",
+            ]
+            assert record.agent_report["request_count"] == 8
+            transcript_path = app.state.store.workflow_artifact_path(
+                pid, aid, run.id, "llm1", "transcript.json"
+            )
+            transcript = Transcript.model_validate_json(transcript_path.read_bytes())
+            assert len(transcript.segments) == 40
+            assert all(
+                segment.translated_text
+                == ("修复译文seg36" if segment.id == "seg36" else "译文" + segment.id)
+                for segment in transcript.segments
+            )
+            download = await client.get(output.artifact.download_url)
+            assert download.status_code == 200 and "修复译文seg36" in download.text
+            assert (
+                "-->" in download.text and run.knowledge_publications["llm1"] and len(versions) == 2
+            )
+        else:
+            assert run.status.value == "failed" and record.status.value == "failed"
+            assert record.artifact is None and record.checkpoint is None and output.artifact is None
+            assert not run.knowledge_publications and len(versions) == 1
+            assert not app.state.store.workflow_artifact_path(
+                pid, aid, run.id, "llm1", "transcript.json"
+            ).exists()

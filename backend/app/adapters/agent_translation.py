@@ -193,6 +193,38 @@ def _validate_translation_ids(value, expected):
         )
 
 
+def _validate_repair_ids(value, expected, references):
+    """Permit only exact, known read-only reference echoes in repair responses."""
+    entries = value.get("translations")
+    if not isinstance(entries, list):
+        return expected  # The ordinary parser rejects malformed response structure.
+    received = {
+        entry["id"]
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    reference_ids = {key for key in references if key in received}
+    response_ids = expected | reference_ids
+    _validate_translation_ids(value, response_ids)
+    changed = {
+        entry["id"]
+        for entry in entries
+        if entry["id"] in reference_ids and entry.get("translation") != references[entry["id"]]
+    }
+    if changed:
+        # IDs originate from this round's trusted reference mapping, never unknown output.
+        trusted_ids = sorted(key for key in references if key in changed)
+        _fail(
+            correction={
+                "code": "READ_ONLY_REFERENCE_CHANGED",
+                "reference_ids": trusted_ids[:20],
+                "reference_count": len(trusted_ids),
+                "reference_ids_truncated": len(trusted_ids) > 20,
+            }
+        )
+    return response_ids
+
+
 class _Session:
     def __init__(self, client, connection, api_key, model, parameters, options, attempts):
         self.client, self.connection, self.api_key = client, connection, api_key
@@ -816,18 +848,22 @@ async def _run(
             if language is not None:
                 data["output_language"] = language
 
-            def parse(value, expected):
-                _validate_translation_ids(value, expected)
+            def parse(value, expected, references=None):
+                if references is None:
+                    _validate_translation_ids(value, expected)
+                    response_ids = expected
+                else:
+                    response_ids = _validate_repair_ids(value, expected, references)
                 try:
                     output, detected = baseline._parse_output(
                         {"choices": [{"message": {"content": _encoded(value).decode("utf-8")}}]},
-                        expected,
+                        response_ids,
                     )
                 except baseline.LLMTranslationError:
                     _fail()
                 if language is not None and language != detected:
                     _fail()
-                return output, detected
+                return {key: text for key, text in output.items() if key in expected}, detected
 
             result, detected = await stage_request(
                 "translate", data, lambda value: parse(value, {item["id"] for item in items})
@@ -860,17 +896,24 @@ async def _run(
                 if round_number == options.max_review_rounds:
                     _fail("QUALITY_LIMIT", "Agent 独立检查未通过，已达到定向修复上限")
                 flagged = {issue["id"] for issue in review["issues"]}
+                references = {key: text for key, text in result.items() if key not in flagged}
                 repair_data = {
                     **data,
                     "items": [item for item in items if item["id"] in flagged],
                     "output_language": language,
                     "issues": review["issues"],
-                    "current_translations": review_data["translations"],
+                    "requested_ids": [item["id"] for item in items if item["id"] in flagged],
+                    "current_translations": [
+                        entry for entry in review_data["translations"] if entry["id"] in flagged
+                    ],
+                    "reference_translations": [
+                        {"id": key, "translation": text} for key, text in references.items()
+                    ],
                 }
                 fixed, _ = await stage_request(
                     "repair",
                     repair_data,
-                    lambda value: parse(value, flagged),
+                    lambda value: parse(value, flagged, references),
                     round_number=round_number + 1,
                 )
                 review_history.append(

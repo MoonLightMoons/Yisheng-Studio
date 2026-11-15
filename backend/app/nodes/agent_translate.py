@@ -241,7 +241,7 @@ def definition():
         execute=execute,
         input_ports=(*base.input_ports, "agent_options", "group_corpus", "group_knowledge"),
         output_ports=("transcript", "agent_memory", "knowledge_draft", "report"),
-        execution_version="4",
+        execution_version="5",
         memory_output_port="agent_memory",
         publication_output_port="knowledge_draft",
         presentation={"agent_report": True},

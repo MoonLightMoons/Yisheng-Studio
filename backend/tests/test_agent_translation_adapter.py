@@ -1428,3 +1428,243 @@ async def test_suggestions_are_bounded_but_count_covers_all_final_batches(monkey
     assert summary["passed"] and len(summary["suggestions"]) == 100
     assert summary["suggestion_count"] == 101 and summary["suggestions_truncated"]
     assert summary["issues_found"] == 0 and summary["repairs"] == 0
+
+
+def reference_repair_wire(monkeypatch, mutate=None):
+    reviews = 0
+    repairs = 0
+
+    def respond(data):
+        nonlocal reviews, repairs
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            reviews += 1
+            return {
+                "passed": reviews > 1,
+                "issues": []
+                if reviews > 1
+                else [{"id": "b", "category": "meaning", "reason": "synthetic substantive error"}],
+            }
+        if data["stage"] == "repair":
+            repairs += 1
+            result = {
+                "language": "zh",
+                "translations": [
+                    {"id": "b", "translation": "corrected b"},
+                    *data["reference_translations"],
+                ],
+            }
+            if mutate:
+                mutate(result, data, repairs)
+            return result
+        return translations(data)
+
+    return Wire(monkeypatch, respond)
+
+
+@pytest.mark.asyncio
+async def test_repair_accepts_exact_reference_echo_on_first_attempt_and_applies_targets_only(
+    monkeypatch,
+):
+    wire = reference_repair_wire(monkeypatch)
+    items = [{"id": key, "text": "source " + key} for key in ("a", "b", "c")]
+    result = await run(items=items)
+    assert result.request_count == len(wire.calls) == 5
+    assert result.translations == {"a": "译source a", "b": "corrected b", "c": "译source c"}
+    repair = next(call for call in wire.calls if call["stage"] == "repair")
+    assert repair["items"] == [items[1]]
+    assert repair["requested_ids"] == ["b"]
+    assert repair["current_translations"] == [{"id": "b", "translation": "译source b"}]
+    assert repair["reference_translations"] == [
+        {"id": "a", "translation": "译source a"},
+        {"id": "c", "translation": "译source c"},
+    ]
+    last_review = [call for call in wire.calls if call["stage"] == "review"][-1]
+    assert last_review["review_history"][0]["repairs"] == [
+        {"id": "b", "translation": "corrected b"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [True, False])
+async def test_repair_reference_changes_are_rejected_with_trusted_bounded_feedback(
+    monkeypatch, recover
+):
+    def mutate(value, data, attempt):
+        if attempt == 1 or not recover:
+            value["translations"][1] = {"id": "a", "translation": "tampered reference " + KEY}
+
+    wire = reference_repair_wire(monkeypatch, mutate)
+    args = {"items": [{"id": key, "text": "source " + key} for key in ("a", "b", "c")]}
+    if recover:
+        result = await run(**args)
+        assert result.translations["a"] == "译source a"
+    else:
+        with pytest.raises(agent.AgentTranslationError) as caught:
+            await run(**args)
+        assert caught.value.code == "AGENT_TRANSLATION_OUTPUT_INVALID"
+    repairs = [call for call in wire.calls if call["stage"] == "repair"]
+    assert len(repairs) == 2
+    correction = repairs[1]["protocol_correction"]
+    assert correction == {
+        "code": "READ_ONLY_REFERENCE_CHANGED",
+        "reference_ids": ["a"],
+        "reference_count": 1,
+        "reference_ids_truncated": False,
+    }
+    assert KEY not in json.dumps(correction)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "missing_target",
+        "unknown",
+        "duplicate_reference",
+        "duplicate_target",
+        "blank_target",
+        "blank_reference",
+        "malformed_reference",
+        "extra_field",
+        "language",
+    ],
+)
+async def test_repair_reference_tolerance_never_accepts_invalid_output(monkeypatch, invalid):
+    def mutate(value, data, attempt):
+        entries = value["translations"]
+        if invalid == "missing_target":
+            entries.pop(0)
+        elif invalid == "unknown":
+            entries.append({"id": "unknown-" + KEY, "translation": "not trusted"})
+        elif invalid == "duplicate_reference":
+            entries.append(dict(entries[1]))
+        elif invalid == "duplicate_target":
+            entries.append(dict(entries[0]))
+        elif invalid == "blank_target":
+            entries[0]["translation"] = " "
+        elif invalid == "blank_reference":
+            entries[1] = {"id": entries[1]["id"], "translation": " "}
+        elif invalid == "malformed_reference":
+            entries[1] = {"id": entries[1]["id"]}
+        elif invalid == "extra_field":
+            entries[1] = {**entries[1], "extra": "untrusted"}
+        else:
+            value["language"] = "en"
+
+    wire = reference_repair_wire(monkeypatch, mutate)
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        await run(items=[{"id": key, "text": "source " + key} for key in ("a", "b", "c")])
+    assert caught.value.code == "AGENT_TRANSLATION_OUTPUT_INVALID"
+    repairs = [call for call in wire.calls if call["stage"] == "repair"]
+    assert len(repairs) == 2
+    assert KEY not in json.dumps(repairs[1]["protocol_correction"])
+
+
+@pytest.mark.asyncio
+async def test_repair_references_are_latest_round_and_never_cross_batches(monkeypatch):
+    reviews, actual = {}, {}
+
+    def respond(data):
+        batch = data["items"][0]["id"][0]
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "translate":
+            value = translations(data)
+            actual[batch] = {entry["id"]: entry["translation"] for entry in value["translations"]}
+            return value
+        if data["stage"] == "review":
+            reviews[batch] = reviews.get(batch, 0) + 1
+            count = reviews[batch]
+            return {
+                "passed": count == 3,
+                "issues": []
+                if count == 3
+                else [
+                    {"id": batch + str(count), "category": "meaning", "reason": "synthetic error"}
+                ],
+            }
+        target = data["requested_ids"][0]
+        assert data["current_translations"] == [
+            {"id": target, "translation": actual[batch][target]}
+        ]
+        references = {entry["id"]: entry["translation"] for entry in data["reference_translations"]}
+        assert references == {key: text for key, text in actual[batch].items() if key != target}
+        assert all(key.startswith(batch) for key in references)
+        if target.endswith("2"):
+            assert references[batch + "1"] == "actual correction " + batch + "1"
+        actual[batch][target] = "actual correction " + target
+        return {
+            "language": "zh",
+            "translations": [
+                {"id": target, "translation": actual[batch][target]},
+                *data["reference_translations"],
+            ],
+        }
+
+    wire = Wire(monkeypatch, respond)
+    result = await run(
+        items=[
+            {"id": batch + str(index), "text": "synthetic"}
+            for batch in ("a", "b")
+            for index in (1, 2)
+        ],
+        batch_size=2,
+        context_segments=0,
+    )
+    assert result.request_count == len(wire.calls) == 14
+    assert result.review_summary["repairs"] == 4
+
+
+def test_repair_reference_change_feedback_is_bounded_without_echoing_text():
+    references = {"ref" + str(index): "trusted reference" for index in range(100)}
+    value = {
+        "translations": [
+            {"id": "target", "translation": "fixed"},
+            *[{"id": key, "translation": "untrusted " + KEY} for key in references],
+        ]
+    }
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        agent._validate_repair_ids(value, {"target"}, references)
+    correction = caught.value.correction
+    assert correction["reference_count"] == 100 and correction["reference_ids_truncated"]
+    assert len(correction["reference_ids"]) == 20
+    assert set(correction["reference_ids"]) <= references.keys()
+    assert KEY not in json.dumps(correction)
+
+
+@pytest.mark.asyncio
+async def test_repair_split_payload_is_logged_exactly_and_only_target_fix_is_applied(
+    monkeypatch, tmp_path
+):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    wire = reference_repair_wire(monkeypatch)
+    sent = []
+    original = wire.handle
+
+    async def handle(request):
+        sent.append(json.loads(request.content))
+        return await original(request)
+
+    wire.handle = handle
+    writer = writer_at(tmp_path / "repair-payload-logs", True)
+    with bind_run(writer):
+        await run(
+            items=[{"id": key, "text": "synthetic " + key} for key in ("a", "b", "c")],
+            max_attempts=1,
+        )
+    events = records(writer)
+    starts = [event for event in events if event["event"] == "request.started"]
+    assert len(starts) == len(sent) == 5
+    assert [event["body"] for event in starts] == [writer.clean(payload) for payload in sent]
+    repair = next(event for event in starts if event["stage"] == "repair")
+    payload = json.loads(repair["body"]["messages"][1]["content"])
+    assert payload["requested_ids"] == ["b"]
+    assert [entry["id"] for entry in payload["current_translations"]] == ["b"]
+    assert [entry["id"] for entry in payload["reference_translations"]] == ["a", "c"]
+    repaired = [event for event in events if event["event"] == "repair.completed"]
+    assert len(repaired) == 1 and repaired[0]["body"]["repairs"] == {"b": "corrected b"}

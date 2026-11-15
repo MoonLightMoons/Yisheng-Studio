@@ -62,12 +62,16 @@ batch. Respect addressed feedback; do not reverse it solely to prefer another eq
 synonym or particle. You may still identify a remaining or newly introduced substantive
 meaning error with source/context evidence. Do not rewrite translations in review.
 Stage repair: correct ONLY the supplied flagged item ids using the review issues, original
-text and authoritative context. Keep language and established terminology consistent; do
-not emit or alter any unflagged ids. Return EVERY supplied item id exactly once, including
-items you consider already correct: repeat their current translation unchanged rather than
+text and authoritative context. Keep language and established terminology consistent.
+requested_ids lists the ONLY target ids to return. items and current_translations contain
+only these targets. reference_translations contains separate read-only translations from
+this batch for consistency; do not return or alter them. Return EVERY requested id exactly
+once, including items you consider already correct: repeat their current translation unchanged rather than
 omitting them. The next independent review decides whether to stop.
 If protocol_correction is supplied, correct the previous response structure according to its
-validator code and missing_ids. Return a complete stage result, not a patch or explanation.
+validator code and missing_ids. READ_ONLY_REFERENCE_CHANGED means reference_ids must be
+omitted from output, never edited. Return the complete requested stage object without
+explanation. For repair, complete means every requested_id, never the whole reference batch.
 """
 
 SCHEMAS = {
