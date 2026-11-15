@@ -37,10 +37,19 @@ and tone. Check references against scene order and character knowledge. No inven
 Stage review: independently compare every source item with the candidate translation.
 Check omissions, mistranslation, hallucination, terminology drift, character relationships,
 chronology/what each character knows, tone and requested language/style. Return only concrete
-defects by item id and reason. passed=true requires no issues. Do not rewrite in review.
+actionable, substantive defects by item id and reason. Accept equivalent natural translations;
+style preferences alone are not defects. Never list correct items or items needing no change
+in issues. passed=true requires issues=[]; otherwise return passed=false and a nonempty
+issues list with a specific defect for each flagged id, for example:
+{"passed":false,"issues":[{"id":"supplied item id","reason":"specific actionable defect"}]}.
+Do not rewrite in review.
 Stage repair: correct ONLY the supplied flagged item ids using the review issues, original
 text and authoritative context. Keep language and established terminology consistent; do
-not emit or alter any unflagged ids. The next independent review decides whether to stop.
+not emit or alter any unflagged ids. Return EVERY supplied item id exactly once, including
+items you consider already correct: repeat their current translation unchanged rather than
+omitting them. The next independent review decides whether to stop.
+If protocol_correction is supplied, correct the previous response structure according to its
+validator code and missing_ids. Return a complete stage result, not a patch or explanation.
 """
 
 SCHEMAS = {
@@ -53,7 +62,7 @@ SCHEMAS = {
         "language": "same language code",
         "translations": [{"id": "flagged id", "translation": "text"}],
     },
-    "review": {"passed": True, "issues": [{"id": "item id", "reason": "specific defect"}]},
+    "review": {"passed": True, "issues": []},
 }
 
 TOOL_SCHEMAS = [

@@ -810,3 +810,312 @@ async def test_legacy_analysis_extraction_is_bounded_stage_work_not_tool(monkeyp
     with pytest.raises(agent.AgentTranslationError) as error:
         await run(agent_options=AgentOptions(max_tool_steps=0, max_memory_items=0))
     assert error.value.code == "AGENT_TRANSLATION_MEMORY_BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [True, False])
+async def test_repair_missing_middle_id_receives_bounded_correction(monkeypatch, recover):
+    reviews = 0
+
+    def respond(data):
+        nonlocal reviews
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            reviews += 1
+            return {
+                "passed": reviews > 1,
+                "issues": []
+                if reviews > 1
+                else [
+                    {
+                        "id": item["id"],
+                        "reason": "synthetic issue"
+                        if item["id"] != "middle"
+                        else "already correct; no change needed",
+                    }
+                    for item in data["items"]
+                ],
+            }
+        value = translations(data)
+        if data["stage"] == "repair":
+            if not recover or "protocol_correction" not in data:
+                value["translations"] = [
+                    entry for entry in value["translations"] if entry["id"] != "middle"
+                ]
+        return value
+
+    wire = Wire(monkeypatch, respond)
+    args = dict(
+        items=[{"id": key, "text": "synthetic " + key} for key in ("first", "middle", "last")],
+        max_attempts=2,
+    )
+    if recover:
+        result = await run(**args)
+        assert set(result.translations) == {"first", "middle", "last"}
+        assert result.request_count == 6
+    else:
+        with pytest.raises(agent.AgentTranslationError) as caught:
+            await run(**args)
+        assert caught.value.code == "AGENT_TRANSLATION_OUTPUT_INVALID"
+    repairs = [data for data in wire.calls if data["stage"] == "repair"]
+    assert len(repairs) == 2
+    assert "protocol_correction" not in repairs[0]
+    assert repairs[1]["protocol_correction"] == {
+        "code": "TRANSLATION_IDS_INVALID",
+        "missing_ids": ["middle"],
+        "missing_count": 1,
+        "missing_ids_truncated": False,
+        "unknown_id_count": 0,
+        "duplicate_id_count": 0,
+        "malformed_item_count": 0,
+    }
+    assert all(
+        "protocol_correction" not in data for data in wire.calls if data["stage"] != "repair"
+    )
+    # A reviewer saying no change is needed is not interpreted by application code.
+    assert {item["id"] for item in repairs[0]["items"]} == {"first", "middle", "last"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_kind", ["duplicate", "unknown"])
+async def test_id_correction_counts_untrusted_ids_without_echo(monkeypatch, bad_kind):
+    marker = "untrusted-response-id-" + KEY
+
+    def respond(data):
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        value = translations(data)
+        if "protocol_correction" not in data:
+            value["translations"].append(
+                dict(value["translations"][0])
+                if bad_kind == "duplicate"
+                else {"id": marker, "translation": marker}
+            )
+        return value
+
+    wire = Wire(monkeypatch, respond)
+    result = await run()
+    assert result.request_count == 4
+    retry = [call for call in wire.calls if call["stage"] == "translate"][1]
+    correction = retry["protocol_correction"]
+    assert correction["duplicate_id_count"] == (bad_kind == "duplicate")
+    assert correction["unknown_id_count"] == (bad_kind == "unknown")
+    assert marker not in json.dumps(retry)
+    assert correction["missing_ids"] == []
+
+
+def test_id_correction_is_bounded_to_trusted_requested_ids():
+    expected = {str(index).zfill(3) + "x" * 250 for index in range(100)}
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        agent._validate_translation_ids({"translations": []}, expected)
+    feedback = caught.value.correction
+    assert feedback["missing_count"] == 100 and feedback["missing_ids_truncated"]
+    assert len(feedback["missing_ids"]) == 20
+    assert set(feedback["missing_ids"]) <= expected
+    assert len(agent._encoded(feedback)) < 8192
+    with pytest.raises(agent.AgentTranslationError) as malformed:
+        agent._validate_translation_ids(
+            {"translations": [None, {"id": []}, {"id": "untrusted"}, {"id": "untrusted"}]},
+            {"trusted"},
+        )
+    assert malformed.value.correction["malformed_item_count"] == 2
+    assert malformed.value.correction["duplicate_id_count"] == 1
+    assert malformed.value.correction["unknown_id_count"] == 1
+    assert "untrusted" not in json.dumps(malformed.value.correction)
+
+
+@pytest.mark.asyncio
+async def test_retry_payload_size_rechecked_before_actual_send(monkeypatch):
+    def respond(data):
+        payload = {
+            "model": "a-new-custom-model-2099",
+            "messages": [
+                {"role": "system", "content": agent.SYSTEM_MESSAGE},
+                {"role": "user", "content": agent._encoded(data).decode()},
+            ],
+        }
+        monkeypatch.setattr(agent, "MAX_REQUEST_BYTES", len(agent._encoded(payload)))
+        return {"invalid": "untrusted output " + KEY}
+
+    wire = Wire(monkeypatch, respond)
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        await run()
+    assert caught.value.code == "AGENT_TRANSLATION_REQUEST_TOO_LARGE"
+    assert len(wire.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_http_retries_do_not_create_protocol_correction(monkeypatch):
+    attempts = 0
+
+    def respond(data):
+        nonlocal attempts
+        if data["stage"] == "analysis":
+            attempts += 1
+            if attempts <= 2:
+                return httpx.Response(429 if attempts == 1 else 500, headers={"Retry-After": "0"})
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    result = await run(max_attempts=3)
+    assert result.request_count == 5
+    assert all("protocol_correction" not in call for call in wire.calls)
+
+
+@pytest.mark.asyncio
+async def test_bad_json_retry_feedback_is_static_and_local(monkeypatch):
+    def respond(data):
+        if data["stage"] == "analysis":
+            if "protocol_correction" not in data:
+                return httpx.Response(200, text="bad response " + KEY)
+            assert data["protocol_correction"] == {"code": "RESPONSE_JSON_INVALID"}
+            assert KEY not in json.dumps(data)
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    await run()
+    assert len(wire.calls) == 4
+    assert all("protocol_correction" not in call for call in wire.calls[2:])
+
+
+def test_review_example_and_stage_guidance_are_consistent():
+    assert agent.SCHEMAS["review"] == {"passed": True, "issues": []}
+    agent._review(agent.SCHEMAS["review"], {"synthetic"})
+    assert "passed=false" in agent.SYSTEM_MESSAGE
+    assert "repeat their current translation unchanged" in agent.SYSTEM_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_valid_tool_after_correction_starts_fresh_request_without_feedback(monkeypatch):
+    analysis = 0
+
+    def respond(data):
+        nonlocal analysis
+        if data["stage"] == "analysis":
+            analysis += 1
+            if analysis == 1:
+                return {"invalid": True}
+            if analysis == 2:
+                assert "protocol_correction" in data
+                return {"action": "search", "query": "Alice", "limit": 1}
+            assert "protocol_correction" not in data
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    result = await run()
+    assert result.request_count == 5 and result.review_summary["tool_steps"] == 1
+    assert [call["stage"] for call in wire.calls] == ["analysis"] * 3 + ["translate", "review"]
+
+
+@pytest.mark.asyncio
+async def test_http_and_format_failures_share_attempt_budget(monkeypatch):
+    attempts = 0
+
+    def respond(data):
+        nonlocal attempts
+        if data["stage"] == "analysis":
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(500, headers={"Retry-After": "0"})
+            if attempts == 2:
+                assert "protocol_correction" not in data
+                return {"wrong": True}
+            assert data["protocol_correction"] == {"code": "STAGE_OUTPUT_INVALID"}
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        return translations(data)
+
+    wire = Wire(monkeypatch, respond)
+    result = await run(max_attempts=3, agent_options=AgentOptions(max_requests=5))
+    assert result.request_count == len(wire.calls) == 5
+
+
+@pytest.mark.asyncio
+async def test_format_correction_cannot_exceed_single_attempt(monkeypatch):
+    wire = Wire(monkeypatch, lambda data: {"wrong": True})
+    with pytest.raises(agent.AgentTranslationError) as caught:
+        await run(max_attempts=1)
+    assert caught.value.code == "AGENT_TRANSLATION_OUTPUT_INVALID"
+    assert len(wire.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [False, True])
+async def test_retry_logs_exact_actual_payload_and_secret_safe_feedback(
+    monkeypatch, tmp_path, content
+):
+    from app.application.execution_logging import bind_run
+
+    from test_adapter_execution_logging import records, writer_at
+
+    marker = "unknown-id-" + KEY
+
+    def respond(data):
+        if data["stage"] == "analysis":
+            return {"action": "analyze"}
+        if data["stage"] == "review":
+            return {"passed": True, "issues": []}
+        value = translations(data)
+        if "protocol_correction" not in data:
+            value["translations"].append({"id": marker, "translation": marker})
+        return value
+
+    wire = Wire(monkeypatch, respond)
+    sent = []
+    original_handle = wire.handle
+
+    async def handle(request):
+        sent.append(json.loads(request.content))
+        return await original_handle(request)
+
+    wire.handle = handle
+    writer = writer_at(tmp_path / "retry-logs", content)
+    with bind_run(writer):
+        await run()
+    events = records(writer)
+    assert KEY not in json.dumps(events)
+    starts = [event for event in events if event["event"] == "request.started"]
+    assert len(starts) == len(sent) == 4
+    if content:
+        assert [event["body"] for event in starts] == [writer.clean(payload) for payload in sent]
+        retry = json.loads(starts[2]["body"]["messages"][1]["content"])
+        assert retry["protocol_correction"]["unknown_id_count"] == 1
+    else:
+        assert all("body" not in event for event in events)
+    assert marker not in json.dumps(sent)
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_feedback_retry_still_joins_io(monkeypatch):
+    def respond(data):
+        wire.block = True
+        return {"wrong": True}
+
+    wire = Wire(monkeypatch, respond)
+    cancel = asyncio.Event()
+    task = asyncio.create_task(run(cancel_event=cancel))
+
+    async def retry_reached():
+        while len(wire.calls) < 2:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(retry_reached(), 2)
+    cancel.set()
+    with pytest.raises(agent.AgentTranslationCancelled):
+        await task
+    assert len(wire.calls) == 2
+    assert "protocol_correction" in wire.calls[1]
+    assert wire.closed and all(client.is_closed for client in wire.clients)

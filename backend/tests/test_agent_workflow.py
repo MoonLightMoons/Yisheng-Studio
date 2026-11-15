@@ -317,3 +317,93 @@ async def test_unrelated_source_memory_does_not_block_non_agent_continuous_retry
         assert retried.status == "completed" and len(retried.items) == 1
         run = app.state.store.load_workflow_run(pid, aids[1], retried.items[0].run_id)
         assert run.memory_predecessors == {}
+
+
+def test_agent_execution_version_invalidates_only_its_own_fingerprint(monkeypatch):
+    from app.application.workflow_reuse import node_fingerprint
+    from app.domain.workflow import WorkflowNode
+
+    definition = NODE_DEFINITIONS["agent_translate"]
+    assert definition.execution_version == "3"
+    agent_node = WorkflowNode(id="agent", type="agent_translate", config={"context": "Translate"})
+    asr_node = WorkflowNode(id="recognition", type="asr", config={})
+    current_agent = node_fingerprint(agent_node, {}, [], {}, {})
+    current_asr = node_fingerprint(asr_node, {}, [], {}, {})
+    monkeypatch.setitem(
+        NODE_DEFINITIONS, "agent_translate", replace(definition, execution_version="2")
+    )
+    assert node_fingerprint(agent_node, {}, [], {}, {}) != current_agent
+    assert node_fingerprint(asr_node, {}, [], {}, {}) == current_asr
+
+
+@pytest.mark.asyncio
+async def test_v2_agent_checkpoint_rejected_but_asr_reused_without_history_changes(
+    tmp_path, monkeypatch
+):
+    from test_workflow_reuse import plan, rerun_body, submit
+
+    app = create_app(tmp_path)
+    app.state.jobs.delay_ms = 0
+    agent_calls = []
+
+    async def translate(**kwargs):
+        agent_calls.append(kwargs)
+        return AgentTranslationResult(
+            {item["id"]: "translated" for item in kwargs["items"]},
+            "en",
+            3,
+            {},
+            [],
+            {"passed": True},
+        )
+
+    monkeypatch.setattr("app.adapters.agent_translation.translate", translate)
+    definition = NODE_DEFINITIONS["agent_translate"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        pid, aid, document = await setup(client)
+        nodes = deepcopy(document["nodes"])
+        next(node for node in nodes if node["id"] == "llm1")["type"] = "agent_translate"
+        document = await save(client, pid, document, nodes, document["edges"])
+        monkeypatch.setitem(
+            NODE_DEFINITIONS, "agent_translate", replace(definition, execution_version="2")
+        )
+        old = await submit(
+            client,
+            app,
+            pid,
+            aid,
+            {"workflow_revision": document["workflow_revision"], "request_id": "old-agent"},
+        )
+        assert old.status.value == "completed"
+        old_path = app.state.store.workflow_run_dir(pid, aid, old.id)
+        old_files = {
+            str(path.relative_to(old_path)): path.read_bytes()
+            for path in old_path.rglob("*")
+            if path.is_file()
+        }
+        monkeypatch.setitem(NODE_DEFINITIONS, "agent_translate", definition)
+        output_plan = await plan(client, pid, aid, rerun_body(document, old, node="output"))
+        assert not output_plan["valid"]
+        assert any(
+            issue["code"] == "RERUN_UPSTREAM_CHANGED" and issue["node_id"] == "llm1"
+            for issue in output_plan["issues"]
+        )
+        restart = rerun_body(document, old, node="llm1", request="new-agent")
+        restart_plan = await plan(client, pid, aid, restart)
+        assert restart_plan["valid"] and "asr" in restart_plan["reuse_node_ids"]
+
+        async def forbidden(*args, **kwargs):
+            raise AssertionError("ASR checkpoint must be reused")
+
+        monkeypatch.setattr(MockASRProvider, "transcribe", forbidden)
+        current = await submit(client, app, pid, aid, restart)
+        assert current.status.value == "completed"
+        assert (
+            next(node for node in current.nodes if node.node_id == "asr").execution_kind == "reused"
+        )
+        assert len(agent_calls) == 2
+        assert old_files == {
+            str(path.relative_to(old_path)): path.read_bytes()
+            for path in old_path.rglob("*")
+            if path.is_file()
+        }

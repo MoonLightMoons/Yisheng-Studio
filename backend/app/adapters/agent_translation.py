@@ -25,7 +25,8 @@ from .private_http import PRIVATE_HTTP, ensure_private_http_filters
 
 
 class AgentTranslationError(NodeExecutionError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, correction=None):
+        self.correction = correction
         super().__init__(f"AGENT_TRANSLATION_{code}", message)
 
 
@@ -53,8 +54,8 @@ def _client():
     return client
 
 
-def _fail(code="OUTPUT_INVALID", message="Agent 返回内容不符合当前阶段协议"):
-    raise AgentTranslationError(code, message)
+def _fail(code="OUTPUT_INVALID", message="Agent 返回内容不符合当前阶段协议", *, correction=None):
+    raise AgentTranslationError(code, message, correction=correction)
 
 
 def _encoded(value):
@@ -162,6 +163,35 @@ def _sources(items, corpus, source_id):
     return sources, permitted, [entry for entry in index if entry["evidence_allowed"]]
 
 
+def _validate_translation_ids(value, expected):
+    """Only trusted requested IDs may be included in bounded retry feedback."""
+    entries = value.get("translations")
+    if not isinstance(entries, list):
+        return  # The ordinary stage parser supplies the generic protocol error.
+    ids = [
+        entry["id"]
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    ]
+    received = set(ids)
+    missing = sorted(expected - received)
+    unknown_count = len(received - expected)
+    duplicate_count = len(ids) - len(received)
+    malformed_count = len(entries) - len(ids)
+    if missing or unknown_count or duplicate_count or malformed_count:
+        _fail(
+            correction={
+                "code": "TRANSLATION_IDS_INVALID",
+                "missing_ids": missing[:20],
+                "missing_count": len(missing),
+                "missing_ids_truncated": len(missing) > 20,
+                "unknown_id_count": unknown_count,
+                "duplicate_id_count": duplicate_count,
+                "malformed_item_count": malformed_count,
+            }
+        )
+
+
 class _Session:
     def __init__(self, client, connection, api_key, model, parameters, options, attempts):
         self.client, self.connection, self.api_key = client, connection, api_key
@@ -174,24 +204,23 @@ class _Session:
         self.count, self.usage, self.tool_steps, self.retrieved = 0, {}, 0, 0
 
     async def request(self, stage, data, validate):
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_MESSAGE},
-                {
-                    "role": "user",
-                    "content": _encoded({"stage": stage, "schema": SCHEMAS[stage], **data}).decode(
-                        "utf-8"
-                    ),
-                },
-            ],
-            **self.parameters,
-        }
-        if len(_encoded(payload)) > MAX_REQUEST_BYTES:
-            _fail("REQUEST_TOO_LARGE", "Agent 单次请求超出安全大小限制")
+        correction = None
         for attempt in range(self.attempts):
             if self.count >= self.options.max_requests:
                 _fail("BUDGET_EXHAUSTED", "Agent 请求预算耗尽；未产出部分成功结果")
+            supplied = {"stage": stage, "schema": SCHEMAS[stage], **data}
+            if correction is not None:
+                supplied["protocol_correction"] = correction
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_MESSAGE},
+                    {"role": "user", "content": _encoded(supplied).decode("utf-8")},
+                ],
+                **self.parameters,
+            }
+            if len(_encoded(payload)) > MAX_REQUEST_BYTES:
+                _fail("REQUEST_TOO_LARGE", "Agent 单次请求超出安全大小限制")
             with span(
                 "request",
                 adapter="agent_translation",
@@ -260,6 +289,9 @@ class _Session:
                     baseline._trace_envelope(envelope, status, scope)
                     return validate(_content(envelope))
                 except AgentTranslationError as error:
+                    scope.update(
+                        reason=error.correction["code"] if error.correction else error.code
+                    )
                     if (
                         error.code
                         not in {
@@ -269,6 +301,11 @@ class _Session:
                         or attempt + 1 == self.attempts
                     ):
                         raise
+                    correction = error.correction or {
+                        "code": "RESPONSE_JSON_INVALID"
+                        if error.code == "AGENT_TRANSLATION_RESPONSE_INVALID"
+                        else "STAGE_OUTPUT_INVALID"
+                    }
                     scope.update(outcome="failed", error_code=error.code)
                     emit("request.retry", outcome="failed", error_code=error.code)
                     await asyncio.sleep(0)
@@ -728,6 +765,7 @@ async def _run(
                 data["output_language"] = language
 
             def parse(value, expected):
+                _validate_translation_ids(value, expected)
                 try:
                     output, detected = baseline._parse_output(
                         {"choices": [{"message": {"content": _encoded(value).decode("utf-8")}}]},
