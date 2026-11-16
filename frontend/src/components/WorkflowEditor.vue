@@ -3,7 +3,7 @@ import NodeKnowledgeInput from './NodeKnowledgeInput.vue'
 import NodeGroupTextInput from './NodeGroupTextInput.vue'
 import { supportsWorkflowFeatures } from '../workflow/capabilities'
 import { t, locale, message, hasMessage } from '../i18n'
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, provide, ref, useId, watch } from 'vue'
 import {
   workflowIssueLabel,
   WORKFLOW_NODE_HEIGHT, WORKFLOW_NODE_FIELDS_Y, WORKFLOW_NODE_PORT_ROW_HEIGHT, WORKFLOW_NODE_BODY_BOTTOM, workflowNodeFieldsY, workflowHeaderInputPorts, workflowPortY, workflowNodeHeight, workflowNodeSize,
@@ -929,6 +929,10 @@ onMounted(() => {
   window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('pointercancel', onWindowPointerUp)
 })
+onBeforeUnmount(() => {
+  store.stop()
+  if (props.editorService) store.setEditorService(null)
+})
 onUnmounted(() => {
   batch.dispose()
   media.dispose()
@@ -937,8 +941,6 @@ onUnmounted(() => {
   if (measurementFrame !== null) cancelAnimationFrame(measurementFrame)
   mutationObserver?.disconnect(); resizeObserver?.disconnect()
   store.resourceUploading = false
-  store.stop()
-  if (props.editorService) store.setEditorService(null)
   pendingClose = null
   clearGestures()
   window.removeEventListener('pointerdown', outsideMenu, true)

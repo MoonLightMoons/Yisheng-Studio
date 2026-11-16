@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
 import { login, register, courseRequest, courseDownload, clearCourseSession, courseUser, COURSE_API_BASE, onCourseReset } from './api'
 import { bindingFields, completeBindings } from './bindings'
 import { courseMessages } from '../i18n/messages/course'
@@ -8,6 +8,7 @@ import { readCapabilities } from '../workflow/capabilities'
 import { useWorkflowStore, type WorkflowDocument, type WorkflowEditorService } from '../stores/workflow'
 import WorkflowEditor from '../components/WorkflowEditor.vue'
 import type { Version } from './types'
+import { templateEditor } from './editor'
 const user={id:1,username:'test_user',displayName:'Test',role:'USER',status:'ACTIVE'}
 const ok=(data:unknown)=>new Response(JSON.stringify({code:'OK',message:'成功',data}),{headers:{'Content-Type':'application/json'}})
 let app:App|undefined,host:HTMLDivElement|undefined
@@ -70,6 +71,41 @@ describe('published resource forms',()=>{
  })
 })
 describe('course native editor permissions',()=>{
+ it('preserves authenticated services and permissions when keyed editors switch draft to published and back',async()=>{
+  const fetchMock=vi.fn(async(url:unknown,init?:RequestInit)=>{
+   const path=String(url)
+   if(path.endsWith('/auth/login'))return ok({accessToken:'editor-token',user:{...user,role:'ADMIN'}})
+   expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer editor-token')
+   if(path.endsWith('/users/me'))return ok({...user,role:'ADMIN'})
+   if(path.endsWith('/capabilities'))return ok(catalog)
+   if(path.endsWith('/workflows/template/graph'))return ok(graph)
+   throw new Error(`Unexpected request: ${path}`)
+  })
+  vi.stubGlobal('fetch',fetchMock)
+  await login('test_user','password-123')
+  const draft=templateEditor('template',true)
+  const published=templateEditor('template',false,{graph:structuredClone(graph)} as Version)
+  const services=[draft,published,templateEditor('template',true)]
+  const selected=ref(0)
+  const pinia=createPinia();setActivePinia(pinia)
+  host=document.createElement('div');document.body.append(host)
+  app=createApp(defineComponent({setup:()=>()=>h('div',{key:selected.value},[h(WorkflowEditor,{projectId:'template',audioId:null,audioName:'',editorService:services[selected.value]})])}))
+  app.use(pinia);app.mount(host)
+  const store=useWorkflowStore()
+  for(let index=0;index<services.length;index++){
+   selected.value=index;await settle()
+   expect(store.editorService).toBe(services[index])
+   expect(store.document?.project_id).toBe('template')
+   expect(store.capabilitiesError).toBe('')
+   expect(store.error).toBe('')
+   expect(store.canEditWorkflow).toBe(index!==1)
+   expect((host.querySelector('[data-add-node]') as HTMLButtonElement).disabled).toBe(index===1)
+   store.updateNodeConfig('output',{filename_stem:'changed'})
+   expect(store.draft.nodes.find(node=>node.id==='output')?.config.filename_stem).toBe(index===1?'output':'changed')
+  }
+  expect(fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/capabilities'))).toHaveLength(3)
+ })
+
  it('loads through the explicit Java service with no standalone HTTP calls and blocks every graph mutation for USER',async()=>{
   setActivePinia(createPinia());const store=useWorkflowStore();const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock)
   const service:WorkflowEditorService={editable:false,capabilities:async()=>capabilities,load:async()=>structuredClone(graph),save:vi.fn(),validate:vi.fn()}
