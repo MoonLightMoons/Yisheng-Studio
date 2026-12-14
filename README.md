@@ -1,130 +1,73 @@
-# VoiceTransl 聆译
+# 译声工坊 · Yisheng Studio
 
+译声工坊是一款面向多集音频的语音翻译与字幕制作平台。管理员在画布上连接语音识别、翻译、审校和字幕输出节点，发布工作流版本。普通用户上传音频，按章节分组，选择已发布的版本运行，最后下载整组字幕。
 
+[快速演示](#快速演示) · [部署说明](docs/java_web.md) · [接口说明](backend-java/COURSE_API.md) · [系统架构](docs/java_python_architecture.md)
 
-**Java Web 课程分支：** Java 21 / Spring Boot / MySQL 管理用户、项目、素材、音频组和发布工作流，Python 保留 ASR、Agent 及执行器。管理员编辑并发布工作流，普通用户只选择版本、绑定自己的素材并运行。Vue 课程入口提供 JWT 登录、状态、日志与字幕下载。数据库使用 wslc 独立容器。IDEA、启动及当前范围见[课程版说明](docs/java_web.md)和[混合架构](docs/java_python_architecture.md)。以下介绍复用的 Python/Vue 能力；课程 UI 的高级语料/知识选择尚未接入。
+## 从音频到双语字幕
 
-VoiceTransl 正在构建一个可视化音频节点工作流：像 ComfyUI 一样连接节点、独立配置各节点，并为每次运行保存不可变快照。
+以日语广播剧为例，把同一章的音频按剧情顺序放进连续组，在组背景中填写人物称呼和已知设定。管理员将背景与翻译要求拼接后接入翻译节点，识别结果同时送往翻译和字幕组合节点。
 
-**当前是 Web 开发版，提供音频直通、Mock 验证、Qwen 云端识别、LLM API 及 Agent 翻译，不提供媒体转换。** 旧桌面实现、GalTransl、插件及其依赖和打包资源已从当前源码移除，历史简记见[线路图](docs/roadmap.md)，完整实现可从 Git 历史追溯。
-
-## 当前能力
-
-- 简体中文 / English 界面切换，首次按浏览器语言选择并记住偏好；切换保留表单、节点上传状态和工作流草稿。
-- 项目列表分页，只填名称即可创建空项目；在项目素材侧栏批量上传音频并声明源语言，上传不自动运行。音频组维护有序成员与背景，同一素材可被多个组复用。
-- 音频源语言提供可搜索候选，支持中文、英文、原名、代码及别名，也可填写自定义代码。
-- 主页[全局设置](docs/global_settings.md)可调整上传与工作流并发，并设置新连接、模型、组合与执行参数的默认模板；默认 Key 在新连接保存时物化为其独立凭据，已有节点和历史不随之改变。
-- 项目级节点画布、节点独立配置、端口类型校验、图保存和修订冲突检测；节点目录、分类与配置来自后端能力接口，添加菜单按功能分组。
-- 编辑菜单及节点右键提供撤销/重做、多选与整组拖动、复制/剪切/粘贴、工作流 JSON 导入导出；剪切可一步撤销，导入先进入草稿，音频文件和运行历史独立保留。
-- [预制工作流](examples/workflows/README.md)：可导入的“连续剧情识别与 Agent 翻译”，已接好独立配置、人工背景、知识库、原文/译文预览及单语/双语字幕导出，不含密钥和素材引用。
-- [执行日志](docs/execution_logs.md)：运行、节点、模型尝试及 Agent 阶段/工具/审校/修复可追踪，失败取消后保留；支持筛选、详情与 JSONL 下载，诊断正文默认关闭并在提交时冻结。
-- 默认 `audio_input -> audio_output`，复制原始音频字节为独立输出，不转码；允许不包含任何处理节点。
-- LLM 翻译节点使用兼容 Chat Completions 的 API，使用独立 LLM 服务、LLM 模型及执行参数，节点内直接填写普通文本上下文，也可从控件左侧接线覆盖。多输入文本拼接可组织目标语言、背景、要求与术语，支持分批及相邻上下文。翻译、预览和导出读取直接上游当前文本；连续翻译使用上一步译文，保留原文与时间轴。详见[翻译说明](docs/translation_providers.md)。
-- Mock 预处理和 Mock ASR 仅在调试模式下提供添加入口，ASR 生成固定示例。文本输出支持 TXT/SRT/VTT/LRC；独立“字幕组合”节点可合并原文与译文或两种译文，按顺序预览和导出双语字幕。
-- 独立 Qwen Filetrans 识别：上传音频、异步识别并输出真实文本/时间戳，模型可配置，复用文本预览、字幕及批次。配置从独立 ASR 模型、ASR 服务及执行参数输入取得，不提供上下文，同一配置可显式供多节点复用；连接拥有加密密钥，运行冻结其版本，无 Profile 或环境变量备用。设置见[节点连接](docs/node_connections.md)。
-- 独立 Qwen Streaming 识别节点：通过 WebSocket 流式发送已有的 PCM16 单声道 WAV，自动读取采样率，完成后复用文本预览、字幕和批次。使用独立配置节点提供 WebSocket 连接与模型，复制连接后重新填写密钥；首版不包含麦克风或实时字幕界面。范围见[文件流式识别](spec/cloud-asr-qwen-streaming.md)。
-- 多行文本、整数、数字、布尔和 JSON 值节点，以及文本拼接、JSON 顶层合并。可复用上下文、模型及执行参数，按后端声明接线；接线保留手填后备值，运行详情记录参数来源及实际值。
-- 每音频独立运行、取消、运行历史及安全产物下载；执行始终使用提交时的图快照。
-- 画布允许多个音频输入，各自绑定一个组及处理路径；运行此输入或运行画布均由服务端一次冻结、展开和调度。同素材跨组不丢路径且不会并行处理；连续组按顺序执行，前项未完成时阻断后项。组资料可显式接入翻译背景。批次支持取消、明确重试和 ZIP，输出前缀编号在重试时保留。见[音频组规格](spec/project-audio-groups.md)。
-- 独立 [Agent 翻译](docs/agent_translation.md)：明确选择组内历史文本，第二阶段无需重复识别；按预算分析、检索、翻译、独立审校及定向修复。Agent 可查询和提议术语、人物、关系及剧情知识，成功后保存不可变版本，跨批次显式选取基线，不覆盖人工背景。
-
-选择终态历史运行后，右键节点可“从此处重新运行”：使用当前保存的图，重算该节点和下游，重新物化必要纯配置、验证并复用必要处理上游结果，不增加被复用 ASR 的请求。失效时提示前移起点；批次中的单项可独立重跑并保留编号。见[重跑规格](spec/node-rerun-reuse.md)。
-
-其他云端协议、本地模型、视频处理、整批节点重跑、自动缓存调度和历史清理尚未实现。目标与计划分别见[产品目标](docs/product_requirements.md)和[线路图](docs/roadmap.md)，不能当作现有功能。
-
-当前图/运行/批次/默认设置schema为4.0、能力目录为1.22，音频组及知识资源为1.0。现有4.0输入绑定语义保留；v1–v3图、运行与模板不读取、不迁移，已有音频继续可用。配置方法见[服务分类与字段连线](spec/service-families-field-inputs.md)。
-
-## 开发环境
-
-- Python 3.12 或更新版本，以及一个已激活的隔离环境（venv 或 Conda 均可）。
-- Node.js 24 与 npm；依赖使用 `frontend/package-lock.json` 安装。
-- 当前 Web 骨架不需要下载本地模型、FFmpeg、llama.cpp 或桌面端依赖。
-
-在仓库根目录、已激活的 Python 环境中安装后端依赖：
-
-```text
-cd backend
-python -m pip install -e ".[test]" ruff "uvicorn[standard]"
+```mermaid
+flowchart LR
+    A[音频组] --> B[语音识别]
+    B --> C[Agent 翻译]
+    D[组背景与翻译要求] --> C
+    B -->|第一路原文| E[字幕组合]
+    C -->|第二路译文| E
+    E --> F[导出双语 SRT]
 ```
 
-在 `frontend/` 安装前端依赖：
+- **字幕顺序**由两路输入决定。交换连线即可让译文显示在上方。两路字幕按片段编号和时间对齐。
+- **翻译方式**可选直接调用大语言模型，或由 Agent 分批分析、翻译和审校。实质错误触发局部修正，措辞偏好单独列为润色建议。
+- **连续剧情**按组内顺序执行，前一项成功后再处理下一项。独立音频也可以批量运行。
+- **运行记录**保存工作流版本、输入快照和节点日志，支持取消任务、查看执行结果和下载 ZIP。
 
-```text
-npm ci
+## 快速演示
+
+在 Windows 上准备 PowerShell 7.4 或更高版本、JDK 21、Node.js 20+、npm、Python 3.12+、可用的 `wslc` 和本地 `mysql:8.0.43` 镜像。仓库包含 Maven Wrapper。首次安装依赖和构建时可能需要联网。
+
+从仓库根目录打开 PowerShell，执行以下命令。
+
+```powershell
+py -3.12 -m venv backend/.venv
+$env:COURSE_PYTHON = (Resolve-Path backend/.venv/Scripts/python.exe).Path
+& $env:COURSE_PYTHON -m pip install ./backend
+pwsh ./start.ps1 -Demo
 ```
 
-Windows PowerShell 下如 `npm` 被脚本执行策略阻止，使用 `npm.cmd` 执行本文的 npm 命令。
+启动后打开 [译声工坊](http://127.0.0.1:5181)。演示脚本会在独立数据库中创建账号、发布工作流、上传 8 秒合成音频，并检查下载的 ZIP 和 SRT 时间码。演示使用固定的模拟识别结果，无需模型密钥，适合验证业务流程。真实翻译需要另行配置语音识别和语言模型服务。
 
-## 启动
+| 登录身份 | 登录信息 | 可以查看的内容 |
+| --- | --- | --- |
+| 普通用户 | 终端提示的 `backend-java/.local/demo/demo_*.json` | 本次演示项目、音频组、运行结果和字幕下载 |
+| 管理员 | 用户名 `demo_admin`，密码在 `backend-java/.local/demo/admin.txt` | 工作流库、版本、用户状态和审计日志 |
 
-Windows 本机可以直接双击 `scripts/start-dev.cmd` 一键重启后端、前端并打开页面。本机脚本默认使用后端 `8001`、前端 `5180`，并让前端 API 代理跟随实际后端端口。启动前校验端口绑定和已有服务身份，先停止对应的项目服务，等待端口释放，再重新启动；无关进程占用或停止权限不足时明确报错，不按名称批量结束 Python/Node。`scripts/` 是本机脚本目录，已被 Git 忽略；如果重新克隆仓库，需要自行放入该脚本及其辅助文件。脚本默认使用名为 `asmr` 的 Conda 环境；如果环境名不同，可在命令提示符中先设置 `VOICETRANSL_CONDA_ENV`。如果 Conda 不在 PATH 中，可设置 `VOICETRANSL_CONDA_COMMAND` 指向 `conda.bat` 或 `conda.exe`。
+演示完成后运行 `pwsh ./stop.ps1`。再次演示可用 `pwsh ./start.ps1 -Demo -SkipBuild`。不带 `-Demo` 启动时使用业务库，首次创建管理员请参阅[部署说明](docs/java_web.md)。
 
-运行 `scripts/start-dev.cmd --stop` 可只停止这两个开发服务。重启会中断当前本机任务；脚本先尝试正常停止，再清理未退出的项目进程。
+## 系统组成
 
-可以用 `scripts/start-dev.cmd -BackendPort 18000` 指定其他后端端口；停止时使用相同参数，例如 `scripts/start-dev.cmd --stop -BackendPort 18000`。Windows 的 `10013` 绑定错误也可能来自没有监听的已绑定连接，不能只凭端口监听列表判断空闲。脚本会在启动应用前做实际绑定检查，无需关闭占用端口的其他应用。
+| 目录 | 技术 | 职责 |
+| --- | --- | --- |
+| `frontend/` | Vue 3、TypeScript、Pinia、Vite | 节点画布、素材库、运行与管理界面 |
+| `backend-java/` | Java 21、Spring Boot 3、MyBatis-Plus、jjwt、BCrypt | 认证授权、资源归属、工作流发布、任务提交和操作审计 |
+| `backend/` | Python、FastAPI | 工作流校验、批次调度、模型调用、字幕合成与导出 |
+| `database/` | MySQL 8 | 用户、项目、素材、音频组、工作流版本、执行记录和审计表 |
 
-也可在两个独立终端手动启动服务。后端命令从 `backend/` 执行，保持单进程、单 worker：
+课程版浏览器只访问 Java API。Java 检查角色和资源归属，再通过内部令牌调用 Python 服务。管理员可以发布工作流和管理账号，但不能直接查看其他用户的私有项目。运行服务默认仅监听本机。请勿公开 `backend-java/.local/`、`data/`、模型密钥或诊断日志。
 
-```text
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
-```
+## 文档
 
-前端命令从 `frontend/` 执行：
+- [业务接口](backend-java/COURSE_API.md) · [管理接口](backend-java/ADMIN_API.md) · [本机 Knife4j](http://127.0.0.1:8080/doc.html)
+- [模型与连接](docs/node_connections.md) · [Agent 翻译](docs/agent_translation.md) · [执行日志](docs/execution_logs.md)
+- [离线演示脚本](backend-java/DEMO.md) · [独立模式](docs/standalone.md) · [开发记录](docs/roadmap.md)
 
-```text
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
-```
-
-- 页面：[http://127.0.0.1:5173](http://127.0.0.1:5173/)
-- API 健康检查：[http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health)
-- API 交互文档：[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-主页点击连接状态可设置其他后端，测试成功后保存并刷新；支持服务根地址和带前缀的 `/api/v1` 地址。地址仅保存在当前浏览器，恢复默认继续使用部署配置或 Vite 代理。本机前端跨源访问默认可用；其他前端域须在后端配置 `app.cors_origins` 或 `VOICETRANSL_CORS_ORIGINS`，例如 `https://ui.example.com`。详见[连接规格](spec/backend-connection.md)。
-
-Vite 默认将 `/api` 代理到 `http://127.0.0.1:8000`。手动更换后端端口时，在前端终端设置服务端环境变量 `VOICETRANSL_DEV_BACKEND_PORT`；本机启动脚本会自动设置。若浏览器曾手动保存后端地址，应在主页连接设置中同步修改或恢复默认代理。上述是本机开发启动方式，不是生产部署方案，不应直接暴露到公网。多 worker 会产生独立的内存调度器，当前不支持。
-
-## 配置与数据
-
-服务配置位于 `config/app.yaml`；可通过 `VOICETRANSL_CONFIG` 指定另一配置文件。默认数据目录是仓库根目录的 `data/`，可用 `VOICETRANSL_DATA_DIR` 覆盖。环境变量中的相对数据路径按启动工作目录解析，建议使用绝对路径。
-
-项目、音频、图修订、运行快照和产物由后端保存在文件系统，不依赖数据库。历史数据不随源码清理删除或自动迁移。`data/`、`scripts/` 和个人 `.codex/` 配置不入库，也不要提交密钥或本机环境文件。
-
-## 验证
-
-从 `backend/` 执行：
-
-```text
-python -m pytest -q
-ruff check app tests
-ruff format --check app tests
-```
-
-从 `frontend/` 执行：
-
-```text
-npm test -- --run
-npm run build
-```
-
-Web CI 配置了 Linux/Windows 后端测试及 Ruff 检查、Linux 前端测试及构建；不再打包或发布旧桌面程序。配置 CI 不等于远端运行已经通过，具体结果以 Actions 为准。Windows 缺少创建符号链接权限时，相关测试会跳过，不能据此认为该场景已验证。
-
-## 目录与文档
-
-| 路径 | 用途 |
-| --- | --- |
-| `backend/` | FastAPI 后端、节点注册、文件存储、运行与测试 |
-| `frontend/` | Vue 3 前端、节点画布与测试 |
-| `config/` | 服务运行配置 |
-| `docs/` | 当前架构、实际行为、产品目标和开发线路图 |
-| `spec/` | 功能范围、状态与验收条件；Draft 不代表已批准或实现 |
-
-- [架构约定](docs/architecture.md) / [后端开发说明](backend/README.md)
-- [多音频资源与 API](docs/voicetransl_multi_audio_project.md) / [前端工作流](docs/frontend_workflow.md)
-- [开发线路图](docs/roadmap.md) / [功能规格索引](spec/README.md)
-- [仓库协作规则](AGENTS.md)
+独立模式保留 VoiceTransl 的 Python 与 Vue 工作流。课程版目前尚未开放历史语料选择、跨批次知识版本绑定和节点级重跑入口。
 
 ## 来源与许可
 
-本项目历史基于 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 和 [GalTransl](https://github.com/xd2333/GalTransl)，感谢 [shinnpuru](https://github.com/shinnpuru)、[MurthiNext](https://github.com/MurthiNext) 等原项目贡献者。旧实现可从 Git 历史追溯；当前 Web 版不承诺提供上游桌面功能。
+本项目基于 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 的项目历史继续开发，早期实现涉及 [GalTransl](https://github.com/xd2333/GalTransl)。感谢 [shinnpuru](https://github.com/shinnpuru)、[MurthiNext](https://github.com/MurthiNext) 和其他上游贡献者。节点交互设计参考了 [ComfyUI](https://github.com/Comfy-Org/ComfyUI)。
 
-项目沿用 [GNU GPLv3](LICENSE)。请遵守许可证、素材版权及当地法律法规；许可证原文保留不变。
+本仓库从 Web 版开发阶段整理提交历史，未收录旧桌面程序和随附媒体。历史中的提交身份已统一，原项目贡献归原作者所有。课程版的代码、测试及文档开发使用了 OpenAI Codex 辅助。
+
+项目沿用 [GNU 通用公共许可证第三版（GPLv3）](LICENSE)。

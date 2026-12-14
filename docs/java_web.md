@@ -2,7 +2,7 @@
 
 课程版产品名为“译声工坊”（Yisheng Studio），用于课程界面及课程设计报告。课程版基于 VoiceTransl 的 Web 工作流继续开发；上游来源与许可证见 [README](../README.md#来源与许可)。工程目录、代码包、数据库与存储键仍使用既有技术标识，原 standalone 界面保留 VoiceTransl 名称。
 
-课程版在 `course/java-web` 分支的独立工作目录开发。教师已确认可以使用 Python：Java 管理认证、项目、素材、音频组、工作流发布和执行提交，Python 负责识别、翻译与实际调度，Vue 课程入口只访问 Java。职责及权限见[混合架构](java_python_architecture.md)。
+本仓库的 `main` 分支维护课程版。Java 管理认证、项目、素材、音频组、工作流发布和执行提交，Python 负责识别、翻译与实际调度，Vue 课程入口只访问 Java。职责及权限见[混合架构](java_python_architecture.md)。
 
 ## 一键演示
 
@@ -73,9 +73,7 @@ Knife4j 使用官方 `knife4j-openapi3-ui`，OpenAPI 由 springdoc 提供；旧 
 在 PowerShell 中从工作目录运行：
 
 ```powershell
-Set-Location .
-$env:JAVA_HOME = 'C:\Program Files\Zulu\zulu-21'
-$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+java -version
 & .\backend-java\tools\configure-local.ps1
 & .\backend-java\tools\database.ps1 -Action Status
 ```
@@ -150,7 +148,7 @@ Set-Location backend-java
 
 2026-11-15 更名与编辑器修复验收：前端 771 项测试及课程构建通过。切换工作流草稿与发布版本时，旧编辑器在新实例创建前清理共享服务，避免覆盖新实例的认证连接；重挂载回归验证 Bearer 请求和编辑权限，真实浏览器切换验证未再出现 401。课程品牌中英切换和 390px 窄屏检查通过。
 
-课程改动只提交在 `course/java-web`；Python `main` 工作目录和服务保持独立。不把 `.local/`、`target/`、IDEA 私有设置、数据库数据或运行日志提交。按独立可验收功能创建提交；完成课程阶段后再决定是否合并，不自动推送或改写历史。
+课程版使用独立仓库。请勿提交 `.local/`、`target/`、IDEA 私有设置、数据库数据或运行日志。
 
 ## 课程工作流启动
 
