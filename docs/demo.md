@@ -20,7 +20,7 @@
 $env:COURSE_DEMO_USER = 'your_demo_admin'
 $env:COURSE_DEMO_PASSWORD = Read-Host -MaskInput '隔离实例管理员密码'
 try {
-    python -s backend-java/tools/demo.py --url http://127.0.0.1:19840
+    uv run --project backend --locked --no-dev --inexact python -s backend-java/tools/demo.py --url http://127.0.0.1:19840
 } finally {
     Remove-Item Env:COURSE_DEMO_PASSWORD
 }

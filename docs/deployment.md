@@ -6,14 +6,21 @@
 
 ## 一键演示
 
-在 Windows PowerShell 7.4 以上版本进入仓库根目录。准备 JDK 21、Node.js 20+、npm、Python 3.12+、可用的 WSLC 和本地 `mysql:8.0.43` 镜像。首次安装 Python 依赖可执行以下命令。已有完整环境时可直接将 `COURSE_PYTHON` 指向解释器。
+在 Windows PowerShell 7.4 以上版本进入仓库根目录。准备 JDK 21、Node.js 20+、npm、uv、可用的 WSLC 和本地 `mysql:8.0.43` 镜像。先用 `uv --version` 确认命令可用。
 
 ```powershell
-py -3.12 -m venv backend/.venv
-$env:COURSE_PYTHON = (Resolve-Path backend/.venv/Scripts/python.exe).Path
-& $env:COURSE_PYTHON -m pip install ./backend
 pwsh ./start.ps1 -Demo
 ```
+
+### Python 环境
+
+安装 uv 后，无需手动创建或激活虚拟环境。`check-env.ps1`、`start.ps1` 和单独启动执行器的脚本均使用 `backend/.python-version` 选择 Python 3.12，在 `backend/` 下执行 `uv sync --locked --no-dev --inexact`。首次运行可能下载 Python 和依赖，后续启动保留已安装的开发工具。锁文件缺失或与项目声明不符时，启动会停止。
+
+单独准备运行环境可在仓库根目录执行 `uv sync --directory backend --locked --no-dev --inexact`。开发和测试见[独立模式](standalone.md)。修改依赖时在 `backend/` 下使用 `uv add` 或 `uv add --dev`，将 `pyproject.toml` 和 `uv.lock` 一起提交。
+
+若指定 `-Python` 或设置 `COURSE_PYTHON`，脚本直接使用该解释器，依赖由调用者维护。恢复默认模式请省略参数并在当前 PowerShell 窗口执行 `Remove-Item Env:COURSE_PYTHON -ErrorAction SilentlyContinue`。
+
+### 构建和访问
 
 第一次构建可能需要网络下载 Maven 和 npm 依赖。脚本检查环境，构建 Java JAR 和课程前端，启动课程 MySQL、Python 执行器、Java API 和本机 Vite 预览，并通过前端代理检查 API。浏览器打开 `http://127.0.0.1:5181`。本地演示使用模拟识别，无需付费模型。准备好依赖和构建产物后，可用 `pwsh ./start.ps1 -Demo -SkipBuild` 离线重复演示。
 

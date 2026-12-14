@@ -6,6 +6,33 @@ $script:CourseContainer = 'voicetransl-course-mysql'
 $script:CourseVolume = 'voicetransl-course-mysql-data'
 $script:CourseImage = 'mysql:8.0.43'
 
+function Resolve-CoursePython([string] $Python) {
+    if ($Python) {
+        return (Get-Command $Python -CommandType Application).Source
+    }
+
+    $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue
+    if (!$uv) { throw 'Install uv and add it to PATH, or set COURSE_PYTHON to a configured Python 3.12+ interpreter.' }
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    $backend = Join-Path $script:CourseWorkspace 'backend'
+    Push-Location -LiteralPath $backend
+    try {
+        & $uv.Source sync --locked --inexact --no-dev | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "uv sync failed in $backend (exit $LASTEXITCODE)." }
+
+        # ASCII JSON preserves non-ASCII project paths across Windows pipe encodings.
+        $encoded = & $uv.Source run --no-sync python -I -c 'import json, sys; print(json.dumps(sys.executable))'
+        if ($LASTEXITCODE -ne 0) { throw "uv could not resolve the Python executable in $backend (exit $LASTEXITCODE)." }
+        $executable = ConvertFrom-Json -InputObject $encoded
+        if (!$executable -or ![IO.Path]::IsPathFullyQualified($executable) -or
+                !(Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "uv returned an invalid Python executable in $backend."
+        }
+        return $executable
+    } finally { Pop-Location }
+}
+
 function Invoke-CourseWslc([string[]] $Arguments, [switch] $AllowFailure) {
     $captured = @(& wslc @Arguments 2>&1)
     $status = $LASTEXITCODE

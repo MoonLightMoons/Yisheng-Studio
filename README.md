@@ -25,14 +25,11 @@ flowchart LR
 
 ## 快速演示
 
-在 Windows 上准备 PowerShell 7.4 或更高版本、JDK 21、Node.js 20+、npm、Python 3.12+、可用的 `wslc` 和本地 `mysql:8.0.43` 镜像。仓库包含 Maven Wrapper。首次安装依赖和构建时可能需要联网。
+在 Windows 上准备 PowerShell 7.4 或更高版本、JDK 21、Node.js 20+、npm、uv、可用的 `wslc` 和本地 `mysql:8.0.43` 镜像。仓库包含 Maven Wrapper。首次安装依赖和构建时可能需要联网。
 
-从仓库根目录打开 PowerShell，执行以下命令。
+在仓库根目录打开 PowerShell。启动脚本通过 uv 准备 Python 3.12 和 `backend/.venv`，按 `backend/uv.lock` 安装运行依赖。
 
 ```powershell
-py -3.12 -m venv backend/.venv
-$env:COURSE_PYTHON = (Resolve-Path backend/.venv/Scripts/python.exe).Path
-& $env:COURSE_PYTHON -m pip install ./backend
 pwsh ./start.ps1 -Demo
 ```
 

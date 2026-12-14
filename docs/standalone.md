@@ -4,15 +4,15 @@
 
 ## 开发环境
 
-- Python 3.12 或更新版本，以及一个已激活的隔离环境（venv 或 Conda 均可）。
+- uv，默认使用 Python 3.12，虚拟环境位于 `backend/.venv`。
 - Node.js 24 与 npm；依赖使用 `frontend/package-lock.json` 安装。
 - 当前 Web 骨架不需要下载本地模型、FFmpeg、llama.cpp 或桌面端依赖。
 
-在仓库根目录、已激活的 Python 环境中安装后端依赖：
+从仓库根目录进入后端目录，安装锁定的运行和开发依赖。
 
 ```text
 cd backend
-python -m pip install -e ".[test]" ruff "uvicorn[standard]"
+uv sync --locked
 ```
 
 在 `frontend/` 安装前端依赖：
@@ -28,7 +28,7 @@ Windows PowerShell 下如 `npm` 被脚本执行策略阻止，使用 `npm.cmd` �
 在两个独立终端手动启动服务。后端命令从 `backend/` 执行，保持单进程、单 worker：
 
 ```text
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+uv run --locked --no-dev --inexact python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 前端命令从 `frontend/` 执行：
@@ -56,9 +56,9 @@ Vite 默认将 `/api` 代理到 `http://127.0.0.1:8000`。手动更换后端端�
 从 `backend/` 执行：
 
 ```text
-python -m pytest -q
-ruff check app tests
-ruff format --check app tests
+uv run --locked python -m pytest -q
+uv run --locked ruff check app tests
+uv run --locked ruff format --check app tests
 ```
 
 从 `frontend/` 执行：
