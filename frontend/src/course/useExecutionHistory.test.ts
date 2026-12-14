@@ -19,6 +19,18 @@ describe('course execution history',()=>{
   const pending=deferred();request.mockReturnValue(pending.promise);const history=useExecutionHistory('/executions',vi.fn());const load=history.load()
   history.sync(row('b','completed'));pending.resolve(page());await load;expect(history.page.value.items[1]?.status).toBe('completed')
  })
+ it('keeps combined filters on following pages and preserves the server status projection', async () => {
+  request.mockResolvedValue(page(0))
+  const history = useExecutionHistory('/executions', vi.fn())
+  await history.search({ workflowName: 'test & demo', status: 'queued', createdFrom: '2026-12-01' })
+  expect(request).toHaveBeenLastCalledWith('/executions?limit=20&offset=0&workflowName=test+%26+demo&status=queued&createdFrom=2026-12-01')
+  history.sync(row('b', 'completed'))
+  expect(history.page.value.items[1]?.status).toBe('queued')
+  await history.load(20)
+  expect(request).toHaveBeenLastCalledWith('/executions?limit=20&offset=20&workflowName=test+%26+demo&status=queued&createdFrom=2026-12-01')
+  await history.search({})
+  expect(request).toHaveBeenLastCalledWith('/executions?limit=20&offset=0')
+ })
  it('rejects late pages and old errors and ignores responses after disposal',async()=>{
   const old=deferred(),failure=deferred(),last=deferred(),error=vi.fn();request.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page(20,[row('current')])).mockReturnValueOnce(failure.promise).mockResolvedValueOnce(page(0)).mockReturnValueOnce(last.promise)
   const history=useExecutionHistory('/executions',error);const a=history.load();await history.load(20);old.resolve(page());await a;expect(history.page.value.offset).toBe(20)
