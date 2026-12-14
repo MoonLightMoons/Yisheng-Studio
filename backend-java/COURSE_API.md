@@ -36,3 +36,16 @@ Execution read routes are:
 All nested audio/run IDs must occur in that execution's batch before Java reads Python. No arbitrary Python proxy route.
 
 Group mode includes independent/shared/continuous. Background is max64KiB UTF-8, source language max32 characters. Upload max256MiB; Spring multipart matches this bound. Downloads stream with Bearer and no Range forwarding.
+
+## 列表筛选
+
+四个列表使用可选查询参数，多个条件按 AND 组合。limit 默认为 50，范围为 1 至 200。offset 默认为 0。total 是应用权限和筛选后、分页前的总条数。结果按创建时间和 ID 降序排列。
+
+| 路径 | 筛选参数 |
+| --- | --- |
+| /projects | name、createdFrom、createdTo |
+| /projects/{pid}/assets | filename、sourceLanguage、format |
+| /workflows | name、published、createdFrom、createdTo |
+| /projects/{pid}/executions | workflowName、status、createdFrom、createdTo |
+
+name、filename、workflowName 是字面子串。sourceLanguage 与 status 使用完整值；status 对应列表中的状态，如 failed。format 使用文件扩展名（例如 wav），忽略大小写，可带前导点。published 使用 true/false，按是否存在发布版本判断，普通用户仍只看到启用且已发布的工作流。createdFrom、createdTo 使用 yyyy-MM-dd，均包含当日，按数据库记录的创建日期比较。

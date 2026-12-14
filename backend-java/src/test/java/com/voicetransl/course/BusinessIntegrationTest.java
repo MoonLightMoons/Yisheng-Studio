@@ -30,7 +30,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 @Transactional
 class BusinessIntegrationTest {
     @Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired AuthService auth;@Autowired UserMapper users;
-    @Autowired JwtService jwt;@Autowired BusinessService business;@Autowired ExecutionMapper executions;
+    @Autowired JwtService jwt;@Autowired WorkflowService workflows;@Autowired ExecutionMapper executions;
     @MockitoBean ExecutorClient executor;
     @DynamicPropertySource static void database(DynamicPropertyRegistry registry)throws Exception {AuthIntegrationTest.isolatedDatabase(registry);}
     @BeforeEach void uploadPolicy()throws Exception {
@@ -50,6 +50,44 @@ class BusinessIntegrationTest {
             .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Synthetic project\"}"))
             .andExpect(status().isCreated()).andReturn()).path("id").asText();
     }
+    @Test void projectFiltersCountOnlyVisibleLiteralMatchesAndKeepStablePages() throws Exception {
+        Account owner = account(false);
+        Account other = account(false);
+        for (var candidate : List.of(owner, owner, other)) {
+            mvc.perform(post("/api/v1/projects")
+                    .header("Authorization", "Bearer " + candidate.token())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"Project 100%_\"}"))
+                    .andExpect(status().isCreated());
+        }
+        project(owner);
+        String first = data(mvc.perform(get("/api/v1/projects")
+                .param("name", "%_").param("createdFrom", "2020-01-01")
+                .param("createdTo", "2099-12-31").param("limit", "1")
+                .header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andReturn()).path("items").get(0).path("id").asText();
+        String second = data(mvc.perform(get("/api/v1/projects")
+                .param("name", "%_").param("createdFrom", "2020-01-01")
+                .param("createdTo", "2099-12-31").param("limit", "1").param("offset", "1")
+                .header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andReturn()).path("items").get(0).path("id").asText();
+        assertThat(second).isNotEqualTo(first);
+        mvc.perform(get("/api/v1/projects").param("name", "%_").param("offset", "2")
+                .header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        mvc.perform(get("/api/v1/projects").param("createdFrom", "2026-05-02")
+                .param("createdTo", "2026-05-01").header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test void ownershipRevisionGroupReferencesAndSoftDeletionAreEnforced()throws Exception {
         Account owner=account(false),other=account(false),administrator=account(true);String pid=project(owner);
         for(Account stranger:List.of(other,administrator)) {
@@ -65,6 +103,16 @@ class BusinessIntegrationTest {
             .header("Authorization","Bearer "+owner.token())).andExpect(status().isCreated()).andReturn()).path("id").asText();
         mvc.perform(multipart("/api/v1/projects/"+pid+"/assets").file(new MockMultipartFile("file","unsupported.txt","text/plain",new byte[]{1})).param("sourceLanguage","zh")
             .header("Authorization","Bearer "+owner.token())).andExpect(status().isBadRequest());
+        String assetsPath = "/api/v1/projects/" + pid + "/assets";
+        mvc.perform(get(assetsPath).param("filename", "thetic").param("sourceLanguage", "zh")
+                .param("format", ".WAV").header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(aid));
+        mvc.perform(get(assetsPath).param("filename", "thetic").param("sourceLanguage", "zh")
+                .param("format", "flac").header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(assetsPath).param("format", "wav").header("Authorization", "Bearer " + other.token()))
+                .andExpect(status().isNotFound());
         String gid=data(mvc.perform(post("/api/v1/projects/"+pid+"/audio-groups").header("Authorization","Bearer "+owner.token())
             .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("name","Group","mode","shared","assetIds",List.of(aid)))))
             .andExpect(status().isCreated()).andReturn()).path("id").asText();
@@ -96,11 +144,21 @@ class BusinessIntegrationTest {
         when(executor.json(eq(HttpMethod.PUT),contains("/templates/"),any())).thenReturn(graph);
         when(executor.json(eq(HttpMethod.POST),endsWith("/validate"),any())).thenReturn(json.readTree("{\"valid\":true,\"errors\":[]}"));
         when(executor.json(eq(HttpMethod.POST),eq("/internal/v1/resource-bindings"),any())).thenReturn(json.readTree("{\"bindings\":[]}"));
-        Workflow workflow=business.createWorkflow(admin.principal(),new BusinessDtos.WorkflowWrite("Template",null,null));
+        Workflow workflow=workflows.createWorkflow(admin.principal(),new BusinessDtos.WorkflowWrite("Template",null,null));
         mvc.perform(get("/api/v1/workflows/"+workflow.id).header("Authorization","Bearer "+user.token())).andExpect(status().isNotFound());
-        var version=business.publish(admin.principal(),workflow.id,1);assertThat(version.version()).isEqualTo(1);
-        business.updateWorkflow(admin.principal(),workflow.id,new BusinessDtos.WorkflowWrite("Renamed",null,1));
-        assertThat(business.version(user.principal(),workflow.id,1).graph()).isEqualTo(graph);
+        mvc.perform(get("/api/v1/workflows").param("published", "false").param("name", "Templ")
+                .param("createdTo", "2099-12-31").header("Authorization", "Bearer " + admin.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1));
+        mvc.perform(get("/api/v1/workflows").param("published", "false").param("name", "Templ")
+                .header("Authorization", "Bearer " + user.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        var version=workflows.publish(admin.principal(),workflow.id,1);assertThat(version.version()).isEqualTo(1);
+        workflows.updateWorkflow(admin.principal(),workflow.id,new BusinessDtos.WorkflowWrite("Renamed",null,1));
+        assertThat(workflows.version(user.principal(),workflow.id,1).graph()).isEqualTo(graph);
+        mvc.perform(get("/api/v1/workflows").param("published", "true").param("name", "named")
+                .param("createdFrom", "2020-01-01").header("Authorization", "Bearer " + user.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(workflow.id));
         String eid=UUID.randomUUID().toString();
         when(executor.json(eq(HttpMethod.GET),contains("/executions/"),isNull())).thenThrow(new ApiException(HttpStatus.NOT_FOUND,"NOT_FOUND","missing"));
         when(executor.json(eq(HttpMethod.POST),contains("/executions/"),any())).thenReturn(json.readTree("{\"batch_id\":\"batch_synthetic\",\"batch\":{\"status\":\"queued\"}}"));
@@ -108,6 +166,17 @@ class BusinessIntegrationTest {
         mvc.perform(post("/api/v1/projects/"+pid+"/executions").header("Authorization","Bearer "+user.token()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(run)))
             .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.id").value(eid));
         assertThat(executions.selectById(eid)).isNotNull();
+        String runsPath = "/api/v1/projects/" + pid + "/executions";
+        mvc.perform(get(runsPath).param("workflowName", "named").param("status", "queued")
+                .param("createdFrom", "2020-01-01").header("Authorization", "Bearer " + user.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(eid));
+        mvc.perform(get(runsPath).param("workflowName", "Template").param("status", "queued")
+                .header("Authorization", "Bearer " + user.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(runsPath).param("workflowName", "named").param("status", "failed")
+                .header("Authorization", "Bearer " + user.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
         Execution uncertain=executions.selectById(eid);uncertain.status="SUBMISSION_UNKNOWN";executions.updateById(uncertain);
         when(executor.json(eq(HttpMethod.GET),contains("/executions/"),isNull())).thenReturn(json.readTree("{\"batch_id\":\"batch_synthetic\",\"batch\":{\"status\":\"completed\"}}"));
         mvc.perform(post("/api/v1/projects/"+pid+"/executions").header("Authorization","Bearer "+user.token()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(run)))
