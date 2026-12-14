@@ -66,8 +66,6 @@ pwsh ./start.ps1 -Demo
 
 ## 来源与许可
 
-本项目基于 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 的项目历史继续开发，早期实现涉及 [GalTransl](https://github.com/xd2333/GalTransl)。感谢 [shinnpuru](https://github.com/shinnpuru)、[MurthiNext](https://github.com/MurthiNext) 和其他上游贡献者。节点交互设计参考了 [ComfyUI](https://github.com/Comfy-Org/ComfyUI)。
+节点交互设计参考了 [ComfyUI](https://github.com/Comfy-Org/ComfyUI)。
 
-本仓库从 Web 版开发阶段整理提交历史，未收录旧桌面程序和随附媒体。历史中的提交身份已统一，原项目贡献归原作者所有。课程版的代码、测试及文档开发使用了 OpenAI Codex 辅助。
-
-项目沿用 [GNU 通用公共许可证第三版（GPLv3）](LICENSE)。
+项目使用 [GNU 通用公共许可证第三版（GPLv3）](LICENSE)。
