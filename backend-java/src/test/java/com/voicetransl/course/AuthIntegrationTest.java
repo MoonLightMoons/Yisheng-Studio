@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -269,6 +270,77 @@ class AuthIntegrationTest {
         String username = username();
         register(username, PASSWORD);
         return login(username, PASSWORD).path("accessToken").asText();
+    }
+
+    @Test
+    void administratorCanSearchAndChangeOrdinaryUserStatusWithAudit() throws Exception {
+        String adminName = username();
+        JsonNode admin = register(adminName, PASSWORD);
+        long adminId = admin.path("id").asLong();
+        jdbc.update("UPDATE vt_user SET role = 'ADMIN' WHERE id = ?", adminId);
+        String adminToken = "Bearer " + login(adminName, PASSWORD).path("accessToken").asText();
+
+        String userName = username();
+        long userId = register(userName, PASSWORD).path("id").asLong();
+        String userToken = "Bearer " + login(userName, PASSWORD).path("accessToken").asText();
+        String otherAdmin = username();
+        long otherAdminId = register(otherAdmin, PASSWORD).path("id").asLong();
+        jdbc.update("UPDATE vt_user SET role = 'ADMIN' WHERE id = ?", otherAdminId);
+
+        mvc.perform(get("/api/v1/admin/users"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/users").header("Authorization", userToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/audit-logs").header("Authorization", userToken))
+                .andExpect(status().isForbidden());
+
+        for (long protectedId : new long[] {adminId, otherAdminId}) {
+            mvc.perform(put("/api/v1/admin/users/{id}/status", protectedId)
+                    .header("Authorization", adminToken)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DISABLED\"}"))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(put("/api/v1/admin/users/{id}/status", Long.MAX_VALUE)
+                .header("Authorization", adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DISABLED\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/admin/users/{id}/status", userId).header("Authorization", adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"INVALID\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/v1/admin/users/{id}/status", userId).header("Authorization", adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DISABLED\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/users/me").header("Authorization", userToken))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("username", userName, "password", PASSWORD))))
+                .andExpect(status().isUnauthorized());
+
+        JsonNode page = body(mvc.perform(get("/api/v1/admin/users").header("Authorization", adminToken)
+                .param("username", userName.toUpperCase(java.util.Locale.ROOT))
+                .param("status", "DISABLED").param("role", "USER").param("limit", "1"))
+                .andExpect(status().isOk()).andReturn()).path("data");
+        assertThat(page.path("total").asLong()).isEqualTo(1);
+        assertThat(page.path("items").get(0).path("id").asLong()).isEqualTo(userId);
+        assertThat(page.path("items").get(0).has("passwordHash")).isFalse();
+        assertThat(body(mvc.perform(get("/api/v1/admin/users").header("Authorization", adminToken)
+                .param("username", userName).param("offset", "1"))
+                .andExpect(status().isOk()).andReturn()).at("/data/items").isEmpty()).isTrue();
+
+        JsonNode audit = body(mvc.perform(get("/api/v1/admin/audit-logs").header("Authorization", adminToken)
+                .param("username", adminName).param("method", "PUT").param("status", "200").param("limit", "1"))
+                .andExpect(status().isOk()).andReturn()).path("data");
+        assertThat(audit.path("total").asLong()).isEqualTo(1);
+        JsonNode event = audit.path("items").get(0);
+        assertThat(event.path("route").asText()).isEqualTo("/api/v1/admin/users/{id}/status");
+        assertThat(event.path("userId").asLong()).isEqualTo(adminId);
+        assertThat(event.path("durationMs").asLong()).isNotNegative();
+        assertThat(event.toString()).doesNotContain(adminToken, PASSWORD);
+
+        mvc.perform(put("/api/v1/admin/users/{id}/status", userId).header("Authorization", adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ACTIVE\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/users/me").header("Authorization", userToken)).andExpect(status().isOk());
     }
 
     @Test

@@ -7,6 +7,7 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import jakarta.servlet.DispatcherType;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Arrays;
@@ -33,7 +34,9 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @EnableConfigurationProperties(JwtProperties.class)
 public class SecurityConfiguration {
     @Bean
-    PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(12);
+    }
 
     @Bean
     Jackson2ObjectMapperBuilderCustomizer strictJson() {
@@ -74,8 +77,9 @@ public class SecurityConfiguration {
     }
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtService jwt, UserService users,
-                                           SecurityErrors errors, @Qualifier("corsConfigurationSource") CorsConfigurationSource cors) throws Exception {
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http, JwtService jwt, UserService users, SecurityErrors errors,
+            @Qualifier("corsConfigurationSource") CorsConfigurationSource cors) throws Exception {
         return http.csrf(AbstractHttpConfigurer::disable).cors(config -> config.configurationSource(cors))
                 .sessionManagement(config -> config.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(AbstractHttpConfigurer::disable).httpBasic(AbstractHttpConfigurer::disable)
@@ -83,13 +87,14 @@ public class SecurityConfiguration {
                 .exceptionHandling(config -> config.authenticationEntryPoint((request, response, error) -> errors.unauthorized(response))
                         .accessDeniedHandler((request, response, error) -> errors.forbidden(response)))
                 .authorizeHttpRequests(config -> config
-                        // The REQUEST dispatch already authenticated and checked resource ownership.
-                        // StreamingResponseBody resumes with no stateless JWT context on ASYNC dispatch.
-                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
+                        // 初次分派已完成身份验证及资源归属检查。
+                        // 流式响应异步恢复时，原请求的 JWT 上下文可能已清理。
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
-                        .requestMatchers(HttpMethod.POST,"/api/v1/workflows","/api/v1/workflows/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PUT,"/api/v1/workflows/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.DELETE,"/api/v1/workflows/**").hasRole("ADMIN")
+                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/workflows", "/api/v1/workflows/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/workflows/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/workflows/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/health", "/doc.html", "/v3/api-docs", "/v3/api-docs/**",
                                 "/swagger-ui/**", "/swagger-ui.html", "/webjars/**", "/error").permitAll()
                         .anyRequest().authenticated())
