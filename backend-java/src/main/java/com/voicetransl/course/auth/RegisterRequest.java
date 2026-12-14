@@ -9,5 +9,7 @@ public record RegisterRequest(
         @ValidPassword String password,
         @Size(max = 80) String displayName) {
     @Override
-    public String toString() { return "RegisterRequest[password=REDACTED]"; }
+    public String toString() {
+        return "RegisterRequest[password=REDACTED]";
+    }
 }
