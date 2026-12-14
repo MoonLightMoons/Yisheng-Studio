@@ -1,4 +1,4 @@
-# Course API integration contract
+# 课程版业务接口
 
 All public JSON APIs use existing `{code,message,data}` envelopes. IDs are UUID strings. Lists use `?limit=50&offset=0`, returning `{items,total,limit,offset}`. All business paths below are under `/api/v1` and require Bearer JWT. Cross-owner resources are 404. ADMIN does not bypass ownership.
 
@@ -19,7 +19,7 @@ All public JSON APIs use existing `{code,message,data}` envelopes. IDs are UUID 
 
 ## Internal interface
 
-The authoritative internal contract is `backend/COURSE_INTERNAL_API.md`. Implemented with Bearer service token, `/audios`, `/groups`, `/templates/{id}/workflow`, and project-scoped executions. Public group UUID maps centrally to `grp_` + UUID hex.
+The authoritative internal contract is [Python execution API](internal-api.md). Implemented with Bearer service token, `/audios`, `/groups`, `/templates/{id}/workflow`, and project-scoped executions. Public group UUID maps centrally to `grp_` + UUID hex.
 
 Graph PUT accepts the original WorkflowSaveRequest: `{schema_version:"4.0",expected_revision,nodes,edges,request_id?,credential_updates?}`. Graph GET returns canonical Python `revision` and `workflow_revision`; Java workflow metadata `revision` is independent. Rename increments Java metadata revision only.
 
@@ -49,3 +49,18 @@ Group mode includes independent/shared/continuous. Background is max64KiB UTF-8,
 | /projects/{pid}/executions | workflowName、status、createdFrom、createdTo |
 
 name、filename、workflowName 是字面子串。sourceLanguage 与 status 使用完整值；status 对应列表中的状态，如 failed。format 使用文件扩展名（例如 wav），忽略大小写，可带前导点。published 使用 true/false，按是否存在发布版本判断，普通用户仍只看到启用且已发布的工作流。createdFrom、createdTo 使用 yyyy-MM-dd，均包含当日，按数据库记录的创建日期比较。
+
+
+## 管理接口
+
+所有接口要求 ADMIN Bearer JWT。分页参数 `limit` 默认 20、范围 1–100，`offset` 默认 0、最小 0。成功响应使用 `{code,message,data}`，分页数据为 `{items,total,limit,offset}`。
+
+| 接口 | 参数 | 响应 |
+| --- | --- | --- |
+| `GET /api/v1/admin/users` | `username`（用户名片段，忽略大小写）、`role`（`USER` 或 `ADMIN`）、`status`（`ACTIVE` 或 `DISABLED`）、分页 | 用户项包含 `id,username,displayName,role,status,createdAt` |
+| `PUT /api/v1/admin/users/{id}/status` | JSON `{"status":"DISABLED"}` 或 `{"status":"ACTIVE"}` | 更新后的用户 |
+| `GET /api/v1/admin/audit-logs` | `username`（用户名片段，忽略大小写）、`method`（HTTP 方法）、`status`（精确 HTTP 状态码）、分页 | 审计项包含 `id,userId,username,method,route,status,durationMs,createdAt` |
+
+用户及审计列表按 ID 降序返回。未知用户返回 404。对自己的账号或任一管理员账号写入状态返回 403。重复设置普通用户的当前状态成功返回。禁用后，既有令牌在下一次请求时被拒绝，且无法登录。重新启用后，尚在有效期内的令牌可以重新使用。
+
+审计记录覆盖进入 MVC 控制器的课程 API 请求，以匹配的路由模板保存路径。匿名请求的 `userId` 与 `username` 为 null。注册或登录成功后，记录已确认的账户。用户身份来自认证上下文或已确认账户。审计字段不采集正文、查询参数、请求头、令牌或原始路径。鉴权过滤器直接拒绝的请求、预检和未匹配的请求不进入 MVC 审计范围。每次异步请求在完成时记录一次。审计存储失败时只记录固定服务端警告，保留原 HTTP 响应。

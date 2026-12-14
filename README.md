@@ -2,7 +2,7 @@
 
 译声工坊是一款面向多集音频的语音翻译与字幕制作平台。管理员在画布上连接语音识别、翻译、审校和字幕输出节点，发布工作流版本。普通用户上传音频，按章节分组，选择已发布的版本运行，最后下载整组字幕。
 
-[快速演示](#快速演示) · [部署说明](docs/java_web.md) · [接口说明](backend-java/COURSE_API.md) · [系统架构](docs/java_python_architecture.md)
+[快速演示](#快速演示) · [部署说明](docs/deployment.md) · [接口说明](docs/api.md) · [系统架构](docs/architecture.md)
 
 ## 从音频到双语字幕
 
@@ -43,7 +43,7 @@ pwsh ./start.ps1 -Demo
 | 普通用户 | 终端提示的 `backend-java/.local/demo/demo_*.json` | 本次演示项目、音频组、运行结果和字幕下载 |
 | 管理员 | 用户名 `demo_admin`，密码在 `backend-java/.local/demo/admin.txt` | 工作流库、版本、用户状态和审计日志 |
 
-演示完成后运行 `pwsh ./stop.ps1`。再次演示可用 `pwsh ./start.ps1 -Demo -SkipBuild`。不带 `-Demo` 启动时使用业务库，首次创建管理员请参阅[部署说明](docs/java_web.md)。
+演示完成后运行 `pwsh ./stop.ps1`。再次演示可用 `pwsh ./start.ps1 -Demo -SkipBuild`。不带 `-Demo` 启动时使用业务库，首次创建管理员请参阅[部署说明](docs/deployment.md)。
 
 ## 系统组成
 
@@ -58,9 +58,9 @@ pwsh ./start.ps1 -Demo
 
 ## 文档
 
-- [业务接口](backend-java/COURSE_API.md) · [管理接口](backend-java/ADMIN_API.md) · [本机 Knife4j](http://127.0.0.1:8080/doc.html)
-- [模型与连接](docs/node_connections.md) · [Agent 翻译](docs/agent_translation.md) · [执行日志](docs/execution_logs.md)
-- [离线演示脚本](backend-java/DEMO.md) · [独立模式](docs/standalone.md) · [开发记录](docs/roadmap.md)
+- [业务接口](docs/api.md) · [管理接口](docs/api.md#管理接口) · [本机 Knife4j](http://127.0.0.1:8080/doc.html)
+- [工作流与模型](docs/workflow.md) · [Agent 翻译](docs/agent-translation.md) · [执行日志](docs/logging.md)
+- [离线演示脚本](docs/demo.md) · [独立模式](docs/standalone.md) · [工作流示例](examples/workflows/README.md)
 
 独立模式保留 VoiceTransl 的 Python 与 Vue 工作流。课程版目前尚未开放历史语料选择、跨批次知识版本绑定和节点级重跑入口。
 

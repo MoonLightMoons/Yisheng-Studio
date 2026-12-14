@@ -1,6 +1,6 @@
 # 课程版混合架构
 
-实现范围与验收条件见 [Java 业务管理与 Python 执行规格](../spec/java-python-course-platform.md)，启动与 IDEA 配置见[课程版说明](java_web.md)。
+启动与 IDEA 配置见[课程版说明](deployment.md)。
 
 ## 职责
 
@@ -45,6 +45,31 @@ Java 在调用内部服务前保存执行意图。网络中断时用原执行 ID
 
 组背景属于用户资源数据，可以经管理员图中明确连线参与上下文。普通用户不能借绑定字段替换模型地址、密钥、执行参数或图结构。真实 Key 不出现在业务响应、执行日志和前端通用状态中。
 
+## 登录与任务执行
+
+```mermaid
+sequenceDiagram
+    participant U as 课程界面
+    participant J as Java API
+    participant D as MySQL
+    participant P as Python 执行器
+    U->>J: 提交用户名与密码
+    J->>D: 查询用户状态与密码摘要
+    J-->>U: BCrypt 校验通过后签发 JWT
+    U->>J: 携带 JWT、版本和资源绑定提交任务
+    J->>J: 验证身份、发布状态和资源归属
+    J->>D: 保存执行意图
+    J->>P: 使用内部令牌提交执行 ID 与冻结请求
+    P-->>J: 返回批次状态
+    J-->>U: 返回执行编号
+    U->>J: 查询进度或下载字幕
+    J->>P: 核验归属后获取状态或产物
+    P-->>J: 返回状态或文件
+    J-->>U: 显示进度或提供下载
+```
+
+课程界面仅在内存中保存 JWT，刷新后需要重新登录。管理员禁用普通账号后，该账号的下一次请求会被拒绝。审计范围见[管理接口](api.md#管理接口)。
+
 ## 数据关系
 
 ```mermaid
@@ -66,6 +91,6 @@ erDiagram
 
 显式课程模式连接 Java；原 standalone Vue/Python 模式保持原 API 和文件存储行为。课程版使用独立素材与执行数据目录，不读取原工作目录的 data。原有 4.0 图、ASR、Agent、双语字幕和日志算法继续复用；这不代表这些算法已经改写为 Java。
 
-Java 公开接口见 [COURSE_API](../backend-java/COURSE_API.md)，Python 内部接口见 [COURSE_INTERNAL_API](../backend/COURSE_INTERNAL_API.md)。音频组 UUID 在服务边界集中转换，不复制节点名单；资源绑定字段由目录声明派生。上传格式与大小读取执行服务策略，Java 另保留自己的上传上限。
+Java 公开接口见 [COURSE_API](api.md)，Python 内部接口见 [COURSE_INTERNAL_API](internal-api.md)。音频组 UUID 在服务边界集中转换，不复制节点名单；资源绑定字段由目录声明派生。上传格式与大小读取执行服务策略，Java 另保留自己的上传上限。
 
-课程界面支持音频组和单音频绑定；历史语料与知识基线的高级选择暂未接入，不能以空值或最新版本替代。原 Python standalone 的这些功能仍保留。当前没有刷新令牌、服务端登出撤销、用户角色管理后台或课程版节点重跑入口，不能将原版所有界面能力等同于课程版已开放。
+课程界面支持音频组和单音频绑定；历史语料与知识基线的高级选择暂未接入，不能以空值或最新版本替代。原 Python standalone 的这些功能仍保留。当前没有刷新令牌、服务端登出撤销、角色变更入口或课程版节点重跑入口，不能将原版所有界面能力等同于课程版已开放。

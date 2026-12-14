@@ -1,5 +1,7 @@
 # 执行日志
 
+课程版请从项目的运行详情查看日志，按执行编号定位任务。浏览器通过 [Java 业务接口](api.md) 分页读取，不能直接访问内部执行服务。下文列出的全局设置和直连 API 适用于独立模式。
+
 在工作区打开“日志”，查看当前选中运行的结构化事件。运行、节点、模型请求、Agent 阶段、工具、审校及修复使用关联 ID；记录在执行时写入，任务失败或取消后仍保留已写入的过程。运行记录中的 Agent 报告继续作为成功结果摘要。
 
 ## 使用
@@ -28,7 +30,7 @@ Agent 审校的 `issue_count` 统计阻断问题，`suggestion_count` 统计非�
 
 默认不写字幕、上下文或模型正文。认证头、Cookie、真实 Key、凭据引用、OSS policy/signature/访问凭据、签名 URL 及音频二进制均排除。调用前注册的真实秘密及其常见编码会统一替换；这不等于能识别任意未知自然语言秘密。开启的诊断正文仍是业务数据，分享前应检查。应用请求日志只保存服务端请求 ID、方法、路由模板、状态和耗时，不保存请求体或原始 URL。
 
-## API
+## 独立模式 API
 
 前缀：`/api/v1/projects/{pid}/audios/{aid}/workflow-runs/{rid}`。
 
@@ -39,5 +41,3 @@ Agent 审校的 `issue_count` 统计阻断问题，`suggestion_count` 统计非�
 | `GET /logs/download` | 固定快照 NDJSON；`include_content=true` 包含已捕获正文 |
 
 列表和下载支持最低 `level`、`node_id`、`stage`、`event`、`call_id` 精确筛选。列表的事件按 seq 升序；`next_after_seq/next_before_seq` 按扫描位置推进，稀疏筛选可能返回空页但仍有下一页，`has_more` 对应本次方向。`available/complete/integrity/truncated/write_error/policy` 描述记录能力和完整性，不应仅凭运行终态推测日志内容。
-
-详细实现约束和验收见[规格](../spec/execution-logging.md)。
