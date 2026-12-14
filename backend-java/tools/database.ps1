@@ -1,5 +1,5 @@
 param([ValidateSet('Status', 'Start', 'Stop', 'Initialize')][string] $Action = 'Status',
-      [switch] $Create)
+      [switch] $Create, [switch] $TestOnly, [switch] $DemoOnly)
 . (Join-Path $PSScriptRoot 'common.ps1')
 Assert-CourseEngine
 $container = Get-CourseContainer
@@ -52,11 +52,24 @@ if ($Action -eq 'Start') {
     return
 }
 if ($container.State.Status -ne 'running') { throw 'Course MySQL must be running before explicit schema initialization.' }
-$schema = @('001_user.sql', '002_business.sql') | ForEach-Object {
+$schema = @('001_user.sql', '002_business.sql', '003_audit.sql') | ForEach-Object {
     Get-Content -LiteralPath (Join-Path $script:CourseWorkspace "database/$_") -Raw
 }
 $schema = $schema -join "`n"
-foreach ($database in @('voicetransl_course', 'voicetransl_course_test')) {
+$databases = @('voicetransl_course_test')
+if ($DemoOnly) {
+    $databases = @('voicetransl_course_demo')
+    $password = [IO.File]::ReadAllText((Join-Path $script:CourseLocal 'demo/db.txt')).Trim()
+    if ($password -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid local demo configuration.' }
+    $bootstrap = @"
+CREATE DATABASE IF NOT EXISTS voicetransl_course_demo CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs;
+CREATE USER IF NOT EXISTS 'vt_demo'@'%' IDENTIFIED BY '$password';
+GRANT ALL PRIVILEGES ON voicetransl_course_demo.* TO 'vt_demo'@'%';
+"@
+    $output = @($bootstrap | & wslc exec -i $script:CourseContainer sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --user=root' 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw 'Demo database initialization failed.' }
+} elseif (-not $TestOnly) { $databases += 'voicetransl_course' }
+foreach ($database in $databases) {
     # Credentials expand only inside the verified container; no password is in argv.
     $sql = "USE $database;`n$schema"
     $output = @($sql | & wslc exec -i $script:CourseContainer sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --user=root --default-character-set=utf8mb4' 2>&1)

@@ -4,6 +4,37 @@
 
 课程版在 `course/java-web` 分支的独立工作目录开发。教师已确认可以使用 Python：Java 管理认证、项目、素材、音频组、工作流发布和执行提交，Python 负责识别、翻译与实际调度，Vue 课程入口只访问 Java。职责及权限见[混合架构](java_python_architecture.md)。
 
+## 一键演示
+
+在 Windows PowerShell 7.4 以上版本进入仓库根目录。准备 JDK 21、Node.js 20+、npm、Python 3.12+、可用的 WSLC 和本地 `mysql:8.0.43` 镜像。首次安装 Python 依赖可执行以下命令。已有完整环境时可直接将 `COURSE_PYTHON` 指向解释器。
+
+```powershell
+py -3.12 -m venv backend/.venv
+$env:COURSE_PYTHON = (Resolve-Path backend/.venv/Scripts/python.exe).Path
+& $env:COURSE_PYTHON -m pip install ./backend
+pwsh ./start.ps1 -Demo
+```
+
+第一次构建可能需要网络下载 Maven 和 npm 依赖。脚本检查环境，构建 Java JAR 和课程前端，启动课程 MySQL、Python 执行器、Java API 和本机 Vite 预览，并通过前端代理检查 API。浏览器打开 `http://127.0.0.1:5181`。本地演示使用模拟识别，无需付费模型。准备好依赖和构建产物后，可用 `pwsh ./start.ps1 -Demo -SkipBuild` 离线重复演示。
+
+演示库 `voicetransl_course_demo` 与业务库、测试库分开。每次演示保留新建的普通账号、项目、发布版本和字幕 ZIP。在 `backend-java/.local/demo/` 中，`admin.txt` 保存 `demo_admin` 密码，最新生成的 `demo_*.json` 保存本轮普通账号和密码。以普通账号打开演示项目查看结果，以管理员身份打开工作流库、用户管理和审计日志。请保护整个 `.local` 目录，不要随作业或源代码分发。更多细节见[离线演示](../backend-java/DEMO.md)。
+
+| 操作 | 仓库根目录命令 |
+| --- | --- |
+| 检查环境 | `pwsh ./check-env.ps1` |
+| 单独打包 | `pwsh ./build.ps1` |
+| 启动业务环境并补建缺少的表 | `pwsh ./start.ps1` |
+| 在业务环境首次创建管理员 | `pwsh ./backend-java/tools/bootstrap-admin.ps1 -Username course_admin -SkipBuild` |
+| 停止本入口启动的服务 | `pwsh ./stop.ps1` |
+
+启动参数 `-ApiPort`、`-ExecutorPort`、`-WebPort` 可更换本机端口。重复启动会被拒绝。停止前请等待任务结束，再执行停止命令。脚本核对进程编号、启动时间和程序路径，只停止本次启动的数据库，保留数据卷。启动异常时检查 `backend-java/.local/*.log*`。日常开发也可按后文逐项启动。
+
+## 查询与审计
+
+项目按名称和日期筛选，素材按文件名、源语言和格式筛选，工作流按名称、发布状态和日期筛选，执行记录按工作流名称、状态和日期筛选。各条件取交集，服务端在用户可见范围内统计总数并分页。详见[业务接口](../backend-java/COURSE_API.md)。
+
+管理员可按名称、角色及状态查询用户，启用或禁用普通账户。禁用后已有 JWT 在下一次请求即被拒绝，重新启用后仍在有效期内的令牌可继续使用。MVC 拦截器记录控制器请求的身份、路由模板、状态和耗时，异步请求仅记录一次。安全过滤器提前拒绝的请求不在记录范围内。审计查询支持操作者、方法和 HTTP 状态码组合过滤。详见[管理接口](../backend-java/ADMIN_API.md)。
+
 ## 工程和环境
 
 | 项目 | 当前配置 |
@@ -18,7 +49,7 @@
 
 Knife4j 使用官方 `knife4j-openapi3-ui`，OpenAPI 由 springdoc 提供；旧 Knife4j starter 的增强类与当前 springdoc 存在二进制不兼容，不引入该 starter。
 
-`backend-java/pom.xml` 是独立 Maven 工程，构建不依赖 Python 或前端；执行音频工作流时需要独立 Python 服务。`database/001_user.sql`、`002_business.sql` 分别保存认证与业务表，显式初始化，不删除或重置原表。
+`backend-java/pom.xml` 是独立 Maven 工程，构建不依赖 Python 或前端。执行音频工作流时需要独立 Python 服务。`database/001_user.sql`、`002_business.sql`、`003_audit.sql` 分别保存认证、业务和审计表，初始化不删除或重置原表。
 
 本机服务分配如下，课程版启动工具不操作原 Python 服务：
 
@@ -140,7 +171,7 @@ Set-Location backend-java
 ```
 
 ```powershell
-# Java 业务服务；数据库须已启动并完成 001/002 初始化
+# Java 业务服务，数据库须已启动并完成 001/002/003 初始化
 & .\backend-java\tools\start.ps1
 ```
 
